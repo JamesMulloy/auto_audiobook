@@ -1,0 +1,17 @@
+# Desktop runtime for 64-bit Python 3.12 on Windows
+fastapi==0.168.4
+httpx==0.29.0
+lxml==6.2.1
+markdown-it-py==4.4.0
+numpy==2.5.5
+onnxruntime==1.32.0
+pillow==13.0.0
+pyahocorasick==2.3.1
+pydantic==2.14.4
+pypdfium2==5.16.0
+python-multipart==0.0.37
+pywebview==6.2.1
+pywin32==312
+rapidocr-onnxruntime==1.4.4
+soundfile==0.14.0
+uvicorn==0.58.0

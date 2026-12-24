@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+*.sqlite*
+.env*
+.pytest_cache/
+.ruff_cache/
+node_modules/
+ui/dist/
+test-results/
+playwright-report/
+.scratch/
+build/
+dist/

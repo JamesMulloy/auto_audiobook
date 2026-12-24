@@ -1,0 +1,498 @@
+"""Loopback desktop API. Each launch has a fresh capability shared with its own window."""
+
+import csv
+import io
+import json
+import logging
+import os
+import re
+import secrets
+import tempfile
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import audio, editing, engines, providers
+from .db import (
+    MEDIA,
+    ORIGINALS,
+    ROOT,
+    change,
+    db,
+    export_folder,
+    init,
+    library,
+    one,
+    project,
+    rows,
+    select_lines,
+    touch,
+)
+from .work import cover_image, ingest, job, perform
+
+TOKEN = secrets.token_urlsafe(32)
+WEB = Path(__file__).resolve().parents[1] / "ui" / "dist"
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+init()
+
+
+@app.middleware("http")
+async def protect(request: Request, call_next):
+    path = request.url.path
+    if request.url.hostname not in ("127.0.0.1", "localhost", "testserver"):
+        return JSONResponse({"detail": "Invalid host"}, 400)
+    if path.startswith(("/api/", "/media/")):
+        key = request.headers.get("x-studio-key", "")
+        if path.startswith("/media/"):
+            key = request.query_params.get("k", "")
+        if not secrets.compare_digest(key.encode(), TOKEN.encode()):
+            return JSONResponse({"detail": "Open Folio again from the desktop."}, 403)
+        if (
+            request.method != "GET"
+            and path not in ("/api/stop", "/api/open", "/api/discover")
+            and job.active
+        ):
+            return JSONResponse(
+                {"detail": "Finish or stop the current task before making changes."}, 409
+            )
+    response = await call_next(request)
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    if path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(ValueError)
+async def bad_request(request, exc):
+    return JSONResponse({"detail": str(exc)[:400]}, 400)
+
+
+@app.exception_handler(RequestValidationError)
+async def bad_data(request, exc):
+    e = exc.errors()[0]
+    return JSONResponse({"detail": f"{e['loc'][-1]} · {e['msg']}"}, 422)
+
+
+@app.exception_handler(Exception)
+async def problem(request, exc):
+    logging.exception("Unable to complete request")
+    return JSONResponse({"detail": "Couldn’t finish. Check the app log in the library folder."}, 500)
+
+
+@app.get("/media/{name}")
+def media(name: str):
+    if not re.fullmatch("[a-f0-9]{16,64}\\.(jpg|wav)", name) or not (MEDIA / name).is_file():
+        raise ValueError("Recording or cover not found.")
+    return FileResponse(MEDIA / name)
+
+
+@app.get("/api/status")
+def status():
+    return job.data.copy()
+
+
+@app.post("/api/stop")
+def stop():
+    return job.cancel()
+
+
+@app.get("/api/setup")
+def setup():
+    return dict(
+        connections=providers.get_connections(),
+        voices=audio.catalog(),
+        design=engines.qwen_ready("voicedesign"),
+        clone=engines.qwen_ready(),
+        audit=engines.audit_ready(),
+        folder=str(ROOT),
+        output=str(export_folder()),
+        desktop=hasattr(app.state, "choose_folder"),
+    )
+
+
+@app.post("/api/destination")
+def destination():
+    if not hasattr(app.state, "choose_folder"):
+        raise ValueError("Choose an output folder in the desktop app.")
+    selection = app.state.choose_folder(str(export_folder()))
+    if selection:
+        with db() as con:
+            con.execute("INSERT OR REPLACE INTO preferences VALUES('output',?)", (selection[0],))
+    return str(export_folder())
+
+
+@app.get("/api/library")
+def books(archived: bool = False):
+    return library(archived)
+
+
+def save_upload(file, folder, limit):
+    target = folder / ("input" + Path(file.filename or "file").suffix.lower())
+    with target.open("wb") as f:
+        while chunk := file.file.read(1024 * 1024):
+            if f.tell() + len(chunk) > limit * 1024 * 1024:
+                raise ValueError(f"Please choose a file smaller than {limit} MB.")
+            f.write(chunk)
+    return target
+
+
+@app.post("/api/import")
+def upload(
+    file: UploadFile | None = File(None),
+    text: str = Form(""),
+    title: str = Form(""),
+    author: str = Form(""),
+    series: str = Form(""),
+    profile: str = Form("fiction"),
+    demo: bool = Form(False),
+):
+    folder = Path(tempfile.mkdtemp(dir=ROOT))
+    try:
+        if demo:
+            path = folder / "The Lightkeeper’s Map.txt"
+            path.write_bytes(Path(__file__).with_name("sample.txt").read_bytes())
+            title = "The Lightkeeper’s Map"
+            author = "Folio · Sample story"
+        elif file:
+            if Path(file.filename or "").suffix.lower() not in (
+                ".epub",
+                ".txt",
+                ".pdf",
+                ".md",
+                ".markdown",
+                ".docx",
+            ):
+                raise ValueError("Choose an EPUB, TXT, DOCX, PDF or Markdown file.")
+            path = save_upload(file, folder, 300)
+            stem = Path(file.filename).stem
+            if not title and stem and path.suffix in (".txt", ".md", ".markdown"):
+                title = stem[:300]
+            # Pass a safe filename so PDF and EPUB fallback titles remain useful.
+            safe = re.sub(r"[^\w .’()-]", "_", stem)[:90].strip(". ")
+            if safe and not Path(safe).is_reserved():
+                path = path.rename(folder / (safe + path.suffix))
+        elif text.strip():
+            path = folder / "Pasted text.txt"
+            path.write_text(text, encoding="utf-8")
+        else:
+            raise ValueError("Select a file or paste some text.")
+        illustration = WEB / "sample.png" if demo else None
+        return job.start(
+            "Import book", "", lambda j: ingest(path, title, author, series, profile, j, illustration)
+        )
+    except Exception:
+        for item in folder.iterdir():
+            item.unlink()
+        folder.rmdir()
+        raise
+
+
+@app.get("/api/books/{book}")
+def get_book(book: str):
+    return project(book)
+
+
+@app.put("/api/books/{book}")
+def update_book(book: str, data: editing.BookDetails):
+    editing.details(book, data)
+    return True
+
+
+@app.post("/api/books/{book}/archive")
+def archive(book: str, archived: bool):
+    with db() as con:
+        change(con, "books", book, dict(archived=int(archived)))
+    return True
+
+
+@app.post("/api/books/{book}/cover")
+def set_cover(book: str, file: UploadFile = File(...)):
+    try:
+        image = cover_image(file.file.read(25 * 1024 * 1024))
+    except (OSError, ValueError):
+        raise ValueError("Choose a valid JPG, PNG or WebP cover up to 25 MB.") from None
+    with db() as con:
+        change(con, "books", book, dict(cover=image))
+        touch(con, book)
+    return True
+
+
+@app.get("/api/books/{book}/lines")
+def lines(
+    book: str,
+    chapter: str = "",
+    actor: str = "",
+    q: str = "",
+    flagged: bool = False,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(80, ge=1, le=250),
+):
+    with db() as con:
+        return select_lines(con, book, chapter, actor, q, flagged, offset, limit)
+
+
+@app.get("/api/chapters/{chapter}")
+def source(chapter: str):
+    with db() as con:
+        return one(con, "SELECT source,title FROM chapters WHERE id=?", chapter)
+
+
+@app.get("/api/lines/{line}/context")
+def context(line: str):
+    with db() as con:
+        return rows(
+            con,
+            """SELECT b.idx,b.text,b.speaker FROM lines a JOIN lines b
+            ON b.chapter=a.chapter AND b.idx BETWEEN a.idx-2 AND a.idx+2
+            WHERE a.id=? ORDER BY b.idx""",
+            line,
+        )
+
+
+@app.put("/api/chapters/{chapter}")
+def rename(chapter: str, title: str = Query(min_length=1, max_length=200)):
+    with db() as con:
+        change(con, "chapters", chapter, dict(title=title.strip()))
+    return True
+
+
+@app.put("/api/lines/{line}")
+def save_line(line: str, data: editing.LineEdit):
+    editing.edit(line, data)
+    return True
+
+
+@app.post("/api/lines/{line}/split")
+def split(line: str, position: int):
+    editing.split(line, position)
+    return True
+
+
+@app.post("/api/books/{book}/cast")
+def save_actor(book: str, data: editing.Actor, actor: str = ""):
+    editing.cast(book, actor, data)
+    return True
+
+
+@app.post("/api/books/{book}/merge")
+def merge(book: str, actor: str, target: str):
+    editing.merge(book, actor, target)
+    return True
+
+
+class Casting(BaseModel):
+    voices: list[str] = Field(min_length=1)
+    keep_narrator: bool = False
+
+
+@app.post("/api/books/{book}/recast")
+def recast(book: str, data: Casting):
+    pool = {v["id"] for v in audio.catalog() if v["available"]}
+    if not set(data.voices) <= pool:
+        raise ValueError("Choose installed voices.")
+    return editing.recast(book, data.voices, data.keep_narrator)
+
+
+@app.get("/api/books/{book}/vocabulary")
+def vocabulary(book: str):
+    return editing.vocabulary(book)
+
+
+@app.post("/api/books/{book}/words")
+def words(book: str, data: editing.Word):
+    with db() as con:
+        editing.save_word(con, book, data)
+    return True
+
+
+@app.delete("/api/words/{word}")
+def delete_word(word: str):
+    with db() as con:
+        item = one(con, "SELECT * FROM words WHERE id=?", word)
+        editing.affected(con, item)
+        con.execute("DELETE FROM words WHERE id=?", (word,))
+    return True
+
+
+@app.post("/api/books/{book}/dictionary")
+def add_dictionary(book: str, file: UploadFile = File(...)):
+    raw = file.file.read(2_000_001)
+    if len(raw) > 2_000_000:
+        raise ValueError("Use a dictionary file under 2 MB.")
+    text = raw.decode("utf-8-sig")
+    suffix = Path(file.filename).suffix.lower()
+    if suffix == ".json":
+        items = json.loads(text)
+    elif suffix == ".csv":
+        items = list(csv.DictReader(io.StringIO(text)))
+    else:
+        items = [
+            dict(zip(["word", "ipa", "fallback"], s.split("\t"), strict=False))
+            for s in text.splitlines()
+            if s.strip()
+        ]
+    if not isinstance(items, list) or not 1 <= len(items) <= 5000:
+        raise ValueError("Provide a list with 1 to 5,000 pronunciations.")
+    with db() as con:
+        entries = []
+        for index, e in enumerate(items, 1):
+            try:
+                entries.append(
+                    editing.Word(
+                        word=e["word"], ipa=e.get("ipa") or "", fallback=e.get("fallback") or ""
+                    )
+                )
+            except (ValueError, TypeError, KeyError):
+                raise ValueError(
+                    f"Check entry {index}. Include word and either ipa or fallback. No changes saved."
+                ) from None
+        editing.bulk_words(con, book, entries)
+    return len(items)
+
+
+@app.post("/api/connections")
+def save_connection(data: providers.Connection):
+    return providers.save(data)
+
+
+@app.delete("/api/connections/{pid}")
+def delete_connection(pid: str):
+    providers.remove(pid)
+    return True
+
+
+@app.post("/api/discover")
+def discover(data: providers.Connection):
+    try:
+        return providers.discover(data)
+    except (KeyError, TypeError, json.JSONDecodeError):
+        raise ValueError("Cannot list models. Enter a model ID manually.") from None
+
+
+@app.post("/api/voices")
+def voice(name: str = Form(...), transcript: str = Form(""), file: UploadFile = File(...)):
+    if not engines.qwen_ready():
+        raise ValueError("Install Qwen Base to use recorded voices.")
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+        path = save_upload(file, Path(tmp), 50)
+        return audio.add_voice(name, "Imported reference", transcript, path)
+
+
+class Action(BaseModel):
+    kind: Literal["analyze", "preview", "record", "retake", "export", "design", "test", "audit"]
+    book: str = ""
+    chapter: str = ""
+    line: str = ""
+    actor: str = ""
+    limit: int = Field(default=0, ge=0, le=100)
+    voice: str = ""
+    rate: float | None = Field(default=None, ge=0.7, le=1.4)
+    direction: str | None = None
+    text: str = Field(default="", max_length=3000)
+    name: str = ""
+    description: str = ""
+    language: str = "English"
+    seed: int = Field(default=42, ge=0, le=2147483647)
+    word: str = ""
+    ipa: str = ""
+    fallback: str = ""
+    formats: list[
+        Literal["m4b", "mp3", "chapters", "wav", "flac", "html", "srt", "vtt", "csv", "json"]
+    ] = []
+    confirmed: list[str] = []
+    check_speech: bool = False
+    flags: bool = False
+    provider: str = ""
+
+
+@app.post("/api/usage")
+def usage(data: Action):
+    """Estimate work locally before asking to send text. The worker checks consent again."""
+    with db() as con:
+        if data.kind == "analyze":
+            from .analysis import signature_for
+
+            provider = providers.lookup(data.provider)
+            sig = signature_for(provider)
+            if provider.adapter == "ollama" and not provider.model:
+                sig = "unresolved"
+            result = one(
+                con,
+                """SELECT count(*) AS lines,coalesce(sum(length(l.text)),0) AS chars FROM lines l
+              JOIN chapters c ON c.id=l.chapter WHERE c.book=? AND (?='' OR c.id=?) AND l.locked=0 AND l.manual=0
+              AND l.kind NOT IN ('heading','silence') AND l.analyzed<>? AND (?=0 OR l.review<>'')""",
+                data.book,
+                data.chapter,
+                data.chapter,
+                sig,
+                data.flags,
+            )
+            return dict(ids=[data.provider], **result)
+        selected = rows(
+            con,
+            """SELECT a.voice, l.audio, l.kind,length(l.text) AS chars FROM lines l
+            JOIN chapters c ON c.id=l.chapter JOIN actors a ON a.book=c.book AND a.name=l.speaker
+            WHERE c.book=? AND (?='' OR c.id=?) AND (?='' OR l.id=?) ORDER BY c.idx,l.idx LIMIT ?""",
+            data.book,
+            data.chapter,
+            data.chapter,
+            data.line,
+            data.line,
+            data.limit or -1,
+        )
+    pending = [
+        line
+        for line in selected
+        if line["voice"].startswith("external:")
+        and line["kind"] != "silence"
+        and (data.kind == "retake" or not line["audio"] or not (MEDIA / line["audio"]).exists())
+    ]
+    return dict(
+        ids=sorted({line["voice"].split(":", 2)[1] for line in pending}),
+        lines=len(pending),
+        chars=sum(line["chars"] for line in pending),
+    )
+
+
+@app.post("/api/run")
+def run(data: Action):
+    names = dict(
+        record="Record audio",
+        retake="New take",
+        preview="Voice preview",
+        export="Export",
+        analyze="Identify speakers",
+        test="Test connection",
+        design="Design voice",
+        audit="Check speech",
+    )
+    return job.start(names[data.kind], data.book, lambda j: perform(data, j))
+
+
+@app.post("/api/open")
+def open_folder(export: str = "", book: str = ""):
+    path = ROOT
+    if export:
+        with db() as con:
+            path = Path(one(con, "SELECT path FROM exports WHERE id=?", export)["path"])
+    if book:
+        if not re.fullmatch("[0-9a-f]{16}", book):
+            raise ValueError("Invalid book.")
+        path = ORIGINALS
+    if not path.is_dir():
+        raise ValueError("That folder has been moved or deleted.")
+    os.startfile(path)
+    return True
+
+
+if WEB.exists():
+    app.mount("/", StaticFiles(directory=WEB, html=True), name="app")

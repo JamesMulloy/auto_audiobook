@@ -1,0 +1,294 @@
+"""Editorial changes invalidate only recordings that depend on them."""
+
+import re
+from collections import Counter
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .db import actor_for, add, change, db, dictionary, invalidate, one, rows, touch, uid
+
+
+class BookDetails(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    author: str = Field(default="", max_length=250)
+    series: str = Field(default="", max_length=200)
+    language: str = Field(default="English", max_length=60)
+
+
+def details(book, item):
+    with db() as con:
+        old = one(con, "SELECT * FROM books WHERE id=?", book)
+        if not item.title.strip():
+            raise ValueError("Give the book a title.")
+        if item.language != old["language"] or item.series != old["series"]:
+            invalidate(con, book)
+        change(con, "books", book, item.model_dump())
+        touch(con, book)
+
+
+class Actor(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    voice: str = Field(min_length=1, max_length=400)
+    aliases: str = Field(default="", max_length=500)
+    direction: str = Field(default="", max_length=500)
+    rate: float = Field(default=1, ge=0.7, le=1.4)
+
+
+def cast(book, actor, fields):
+    with db() as con:
+        item = fields.model_dump()
+        name = fields.name.strip()
+        if not name:
+            raise ValueError("Enter a character name.")
+        item["name"] = name
+        names = [name, *[alias.strip() for alias in item["aliases"].split(",") if alias.strip()]]
+        for a in rows(con, "SELECT name,aliases FROM actors WHERE book=? AND id<>?", book, actor):
+            if {n.casefold() for n in names} & {
+                n.strip().casefold() for n in [a["name"], *a["aliases"].split(",")]
+            }:
+                raise ValueError(
+                    f"A name or alias already belongs to {a['name']}. Use Merge for duplicate characters."
+                )
+        if actor:
+            old = one(con, "SELECT * FROM actors WHERE book=? AND id=?", book, actor)
+            if any(item[k] != old[k] for k in ("voice", "rate", "direction")):
+                invalidate(con, book, "speaker=?", old["name"])
+            if name != old["name"]:
+                if old["name"] in ("Unknown", "Narrator"):
+                    raise ValueError("Use another character for this role.")
+                con.execute(
+                    "UPDATE lines SET speaker=? WHERE speaker=? AND chapter IN (SELECT id FROM chapters WHERE book=?)",
+                    (name, old["name"], book),
+                )
+                con.execute(
+                    "UPDATE words SET actor=? WHERE owner=? AND scope='actor' AND actor=?",
+                    (name, book, old["name"]),
+                )
+            change(con, "actors", actor, item)
+        else:
+            add(con, "actors", dict(**item, id=uid(), book=book))
+        touch(con, book)
+
+
+def merge(book, actor, target):
+    with db() as con:
+        old = one(con, "SELECT * FROM actors WHERE book=? AND id=?", book, actor)
+        new = one(con, "SELECT * FROM actors WHERE book=? AND id=?", book, target)
+        if old["name"] in ("Narrator", "Unknown") or actor == target:
+            raise ValueError("Choose a character to combine with another role.")
+        invalidate(con, book, "speaker=?", old["name"])
+        con.execute(
+            "UPDATE lines SET speaker=?, manual=1 WHERE speaker=? AND chapter IN (SELECT id FROM chapters WHERE book=?)",
+            (new["name"], old["name"], book),
+        )
+        con.execute(
+            "UPDATE words SET actor=? WHERE owner=? AND scope='actor' AND actor=?",
+            (new["name"], book, old["name"]),
+        )
+        change(
+            con,
+            "actors",
+            target,
+            dict(aliases=", ".join(i for i in [new["aliases"], old["name"], old["aliases"]] if i)),
+        )
+        con.execute("DELETE FROM actors WHERE id=?", (actor,))
+        touch(con, book)
+
+
+def recast(book, voices, keep_narrator):
+    """Assign voices in order of speaking frequency. Keep saved locked files."""
+    with db() as con:
+        actors = rows(
+            con,
+            """SELECT a.*,count(*) AS frequency FROM actors a JOIN chapters c ON c.book=a.book
+            JOIN lines l ON l.chapter=c.id AND l.speaker=a.name WHERE a.book=?
+            GROUP BY a.id ORDER BY a.name='Narrator' DESC, frequency DESC, a.name""",
+            book,
+        )
+        changed = 0
+        index = 0
+        for a in actors:
+            if keep_narrator and a["name"] == "Narrator":
+                continue
+            voice = voices[index % len(voices)]
+            index += 1
+            if a["voice"] != voice:
+                invalidate(con, book, "speaker=?", a["name"])
+                change(con, "actors", a["id"], dict(voice=voice))
+                changed += 1
+        touch(con, book)
+    return changed
+
+
+class LineEdit(BaseModel):
+    text: str | None = Field(default=None, min_length=1, max_length=3000)
+    speaker: str | None = Field(default=None, max_length=100)
+    kind: str | None = Field(default=None, max_length=50)
+    emotion: str | None = Field(default=None, max_length=60)
+    delivery: str | None = Field(default=None, max_length=60)
+    speed: float | None = Field(default=None, ge=0.7, le=1.4)
+    before: int | None = Field(default=None, ge=0, le=10000)
+    pause: int | None = Field(default=None, ge=0, le=10000)
+    locked: bool | None = None
+    approve: bool = False
+
+
+def edit(line_id, edit):
+    with db() as con:
+        line = one(
+            con,
+            "SELECT l.*,c.book FROM lines l JOIN chapters c ON c.id=l.chapter WHERE l.id=?",
+            line_id,
+        )
+        fields = {
+            k: v
+            for k, v in edit.model_dump(exclude_none=True, exclude={"approve"}).items()
+            if line[k] != v
+        }
+        if line["locked"] and fields and fields.get("locked", True):
+            raise ValueError("Unlock this performance to edit it.")
+        if fields.get("locked") and not line["audio"]:
+            raise ValueError("Record the line before locking it.")
+        if "text" in fields and not fields["text"].strip():
+            raise ValueError("Use Silence to skip a passage.")
+        if "speaker" in fields:
+            fields["speaker"] = actor_for(con, line["book"], fields["speaker"])
+        if set(fields) & {"text", "speaker", "kind", "delivery", "emotion", "speed"}:
+            fields.update(audio="", seconds=0, issue="")
+        if edit.approve:
+            fields.update(review="", issue="", confidence=1)
+        if set(fields) - {"locked"}:
+            fields["manual"] = 1
+        change(con, "lines", line_id, fields)
+        touch(con, line["book"])
+
+
+def split(line_id, position):
+    with db() as con:
+        line = one(con, "SELECT * FROM lines WHERE id=?", line_id)
+        left, right = line["text"][:position].rstrip(), line["text"][position:].lstrip()
+        if line["locked"] or not left or not right or line["kind"] == "silence":
+            raise ValueError("Place the cursor between two words on an unlocked line.")
+        con.execute(
+            "UPDATE lines SET idx=idx+1 WHERE chapter=? AND idx>?", (line["chapter"], line["idx"])
+        )
+        reset = dict(audio="", seconds=0, manual=1, issue="")
+        change(con, "lines", line_id, dict(**reset, text=left, original=left, pause=150))
+        line.update(**reset, id=uid(), idx=line["idx"] + 1, text=right, original=right, before=0)
+        add(con, "lines", line)
+        touch(con, one(con, "SELECT book FROM chapters WHERE id=?", line["chapter"])["book"])
+
+
+class Word(BaseModel):
+    word: str = Field(min_length=1, max_length=150)
+    ipa: str = Field(default="", max_length=240)
+    fallback: str = Field(default="", max_length=240)
+    scope: Literal["global", "series", "book", "actor", "line"] = "book"
+    actor: str = ""
+    line: str = ""
+
+
+def affected(con, w):
+    condition = "1"
+    args = []
+    if w["scope"] == "series":
+        condition = "series=? COLLATE NOCASE"
+        args = [w["owner"]]
+    elif w["scope"] != "global":
+        condition = "id=?"
+        args = [w["owner"]]
+    for b in rows(con, "SELECT id FROM books WHERE " + condition, *args):
+        candidates = rows(
+            con,
+            """SELECT l.id,l.text FROM lines l JOIN chapters c ON c.id=l.chapter
+            WHERE c.book=? AND l.locked=0 AND l.audio<>'' AND (?='' OR l.speaker=?) AND (?='' OR l.id=?)""",
+            b["id"],
+            w["actor"],
+            w["actor"],
+            w["line"],
+            w["line"],
+        )
+        rx = re.compile(r"(?<!\w)" + re.escape(w["word"]) + r"(?!\w)", re.I)
+        con.executemany(
+            "UPDATE lines SET audio='',seconds=0,issue='' WHERE id=?",
+            ((line["id"],) for line in candidates if rx.search(line["text"])),
+        )
+
+
+def bulk_words(con, book, entries):
+    from .pronunciation import Lexicon
+
+    changed = [w for w in entries if save_word(con, book, w, bulk=True)]
+    if not changed:
+        return
+    lex = Lexicon([{"word": w.word.strip()} for w in changed])
+    recordings = con.execute(
+        """SELECT l.id,l.text FROM lines l JOIN chapters c ON c.id=l.chapter
+          WHERE c.book=? AND l.locked=0 AND l.audio<>''""",
+        (book,),
+    )
+    affected_ids = [(line["id"],) for line in recordings if next(lex.matches(line), None)]
+    con.executemany("UPDATE lines SET audio='',seconds=0,issue='' WHERE id=?", affected_ids)
+    touch(con, book)
+
+
+def save_word(con, book, w, bulk=False):
+    item = w.model_dump()
+    for key in ("word", "ipa", "fallback"):
+        item[key] = item[key].strip()
+    if not item["word"] or not (item["ipa"] or item["fallback"]):
+        raise ValueError("Enter a word and a spoken spelling or IPA.")
+    item["owner"] = book
+    if w.scope == "series":
+        item["owner"] = one(con, "SELECT series FROM books WHERE id=?", book)["series"]
+        if not item["owner"]:
+            raise ValueError("Set the book’s series first.")
+    if w.scope == "global":
+        item["owner"] = ""
+    if w.scope == "actor":
+        one(con, "SELECT id FROM actors WHERE name=? AND book=?", w.actor, book)
+    else:
+        item["actor"] = ""
+    if w.scope == "line":
+        one(
+            con,
+            "SELECT l.id FROM lines l JOIN chapters c ON c.id=l.chapter WHERE l.id=? AND c.book=?",
+            w.line,
+            book,
+        )
+    else:
+        item["line"] = ""
+    if con.execute(
+        "SELECT 1 FROM words WHERE scope=:scope AND owner=:owner COLLATE NOCASE AND word=:word COLLATE NOCASE AND actor=:actor AND line=:line AND ipa=:ipa AND fallback=:fallback",
+        item,
+    ).fetchone():
+        return False
+    con.execute(
+        "DELETE FROM words WHERE scope=:scope AND owner=:owner COLLATE NOCASE AND word=:word COLLATE NOCASE AND actor=:actor AND line=:line",
+        item,
+    )
+    add(con, "words", dict(id=uid(), **item))
+    if not bulk:
+        affected(con, item)
+        touch(con, book)
+    return True
+
+
+def vocabulary(book):
+    with db() as con:
+        data = one(con, "SELECT * FROM books WHERE id=?", book)
+        known = {w["word"].casefold() for w in dictionary(con, data)}
+        candidates = Counter()
+        for line in con.execute("SELECT source FROM chapters WHERE book=?", (book,)):
+            candidates.update(
+                re.findall(r"(?<![.!?\n])\s+([A-ZÀ-ÖØ-Þ][^\W\d_]{3,}(?:[-’'][^\W\d_]+)*)\b", line[0])
+            )
+        ignore = set(
+            "the that these those then they there with this when where while because from some what every never after before chapter part book your about which could have would should here said another more than will into only".split()
+        )
+        return [
+            dict(word=w, count=n)
+            for w, n in candidates.most_common(250)
+            if w.casefold() not in known | ignore
+        ][:60]

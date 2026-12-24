@@ -1,0 +1,689 @@
+import { useState } from "react"
+import {
+  Plus,
+  ArrowRight,
+  FileUp,
+  Play,
+  Mic2,
+  Sparkles,
+  Trash2,
+  Pencil,
+  BookOpen,
+  Search,
+  Check,
+} from "lucide-react"
+import {
+  api,
+  useApp,
+  useBook,
+  useLoad,
+  n,
+  qs,
+  engine,
+  Avatar,
+  VoiceSelect,
+  Field,
+  Empty,
+  Modal,
+  Preview,
+  type Actor,
+  type Word,
+  type Line,
+  type Lines,
+} from "./core"
+
+export function Cast() {
+  const book = useBook(),
+    { navigate } = useApp()
+  const [batch, batchMode] = useState(false)
+  const [edit, set] = useState<Actor>(),
+    [query, find] = useState("")
+  const { setup } = useApp()
+  return (
+    <>
+      <header>
+        <div>
+          <h1>Voice cast</h1>
+          <p>Choose a voice for each speaker. Locked takes stay as recorded.</p>
+        </div>
+        <div className="row">
+          <button onClick={() => batchMode(true)}>Recast all</button>
+          <button
+            className="primary"
+            onClick={() =>
+              set({ id: "", name: "", voice: "mesmer:edwin", direction: "", aliases: "", n: 0, rate: 1 })
+            }
+          >
+            <Plus />
+            Character
+          </button>
+        </div>
+      </header>
+      <div className="between view-header">
+        <label className="search">
+          <Search />
+          <input
+            type="search"
+            placeholder="Find a character"
+            value={query}
+            onChange={(e) => find(e.target.value)}
+          />
+        </label>
+        <button className="ghost" onClick={() => navigate("Voices")}>
+          Explore voices
+          <ArrowRight />
+        </button>
+      </div>
+      <div className="cast-list panel">
+        {book.actors
+          .filter((a) => (a.name + " " + a.aliases).toLowerCase().includes(query.toLowerCase()))
+          .map((a) => {
+            const v = setup.voices.find((v) => v.id === a.voice)
+            return (
+              <div className="cast-row" key={a.id}>
+                <div className="person">
+                  <Avatar name={a.name} />
+                  <div>
+                    <strong>{a.name}</strong>
+                    <small>
+                      {n(a.n)} {a.n === 1 ? "line" : "lines"}
+                      {a.aliases ? " · " + a.aliases : ""}
+                    </small>
+                  </div>
+                </div>
+                <div className="person">
+                  <Preview voice={a.voice} actor={a.name} />
+                  <div>
+                    <strong>{v?.name || "Missing voice"}</strong>
+                    <small>
+                      {v
+                        ? engine(v.engine) + " · " + (v.available ? v.detail : "Not installed")
+                        : "Choose another voice"}
+                    </small>
+                  </div>
+                </div>
+                <button className="small" onClick={() => set(a)}>
+                  <Pencil />
+                  Edit role
+                </button>
+              </div>
+            )
+          })}
+      </div>
+      {batch && <BatchCast close={() => batchMode(false)} />}
+      {edit && <ActorForm actor={edit} close={() => set(undefined)} />}
+    </>
+  )
+}
+function BatchCast({ close }: { close: () => void }) {
+  const book = useBook(),
+    { setup, error, refresh, note, busy } = useApp()
+  const voices = setup.voices.filter((v) => v.available)
+  const [single, mode] = useState(false),
+    [selected, select] = useState(voices[0]?.id || ""),
+    [keep, keepNarrator] = useState(false)
+  const groups = new Map<string, string>()
+  const key = (id: string) =>
+    id.startsWith("external:") ? id.split(":").slice(0, 2).join(":") : id.split(":")[0]
+  for (const v of voices) groups.set(key(v.id), engine(v.engine))
+  const [group, choose] = useState(key(selected))
+  const pool = voices.filter((v) => key(v.id) === group)
+  async function apply() {
+    const count = await api<number>("books/" + book.id + "/recast", {
+      voices: single ? [selected] : pool.map((v) => v.id),
+      keep_narrator: keep,
+    })
+    await refresh()
+    note("Updated " + count + " roles. Locked recordings were kept.")
+    close()
+  }
+  return (
+    <Modal title="Recast this book" close={close}>
+      <div className="tabs">
+        <button className={!single ? "selected" : ""} onClick={() => mode(false)}>
+          Full cast
+        </button>
+        <button className={single ? "selected" : ""} onClick={() => mode(true)}>
+          Single voice
+        </button>
+      </div>
+      {single ? (
+        <div className="row">
+          <VoiceSelect value={selected} onChange={select} />
+          <Preview voice={selected} />
+        </div>
+      ) : (
+        <>
+          <Field label="Voice collection">
+            <select value={group} onChange={(e) => choose(e.target.value)}>
+              {[...groups].map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <p>
+            Assign these voices in order of speaking frequency, starting with the narrator. When all are used,
+            the list repeats.
+          </p>
+          <div className="well">{pool.map((v) => v.name).join(", ")}</div>
+        </>
+      )}
+      <label className="check">
+        <input type="checkbox" checked={keep} onChange={(e) => keepNarrator(e.target.checked)} />
+        Keep the current narrator
+      </label>
+      <p>
+        Changed roles lose their unlocked recordings. Locked performances stay in place. No speech is
+        generated until you record.
+      </p>
+      <div className="actions">
+        <button onClick={close}>Cancel</button>
+        <button className="primary" disabled={busy || !voices.length} onClick={() => apply().catch(error)}>
+          Apply to book
+        </button>
+      </div>
+    </Modal>
+  )
+}
+function ActorForm({ actor: a, close }: { actor: Actor; close: () => void }) {
+  const book = useBook(),
+    { refresh, busy, error, setup } = useApp()
+  const [draft, set] = useState(a),
+    [target, merge] = useState("")
+  const fixed = ["Narrator", "Unknown"].includes(a.name)
+  const sample = useLoad(
+    () => api<Lines>("books/" + book.id + "/lines" + qs({ actor: a.name, limit: 1 })),
+    [a.name],
+  )
+  const voice = setup.voices.find((v) => v.id === draft.voice)
+  async function save() {
+    if (target) await api("books/" + book.id + "/merge" + qs({ actor: a.id, target }), {})
+    else await api("books/" + book.id + "/cast" + qs({ actor: a.id }), draft)
+    await refresh()
+    close()
+  }
+  return (
+    <Modal title={a.id ? "Edit role" : "New character"} close={close}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          save().catch(error)
+        }}
+      >
+        <div className="two">
+          <Field label="Name">
+            <input
+              disabled={fixed}
+              required
+              value={draft.name}
+              onChange={(e) => set({ ...draft, name: e.target.value })}
+            />
+          </Field>
+          <Field label="Aliases" hint="Separate names with commas.">
+            <input value={draft.aliases} onChange={(e) => set({ ...draft, aliases: e.target.value })} />
+          </Field>
+        </div>
+        <Field label="Voice">
+          <VoiceSelect value={draft.voice} onChange={(voice) => set({ ...draft, voice })} />
+        </Field>
+        <Field label="Direction" hint="For engines that support instructions, including Qwen presets.">
+          <input
+            value={draft.direction}
+            onChange={(e) => set({ ...draft, direction: e.target.value })}
+            placeholder="Warm and measured, with a dry wit"
+          />
+        </Field>
+        <Field label={"Speaking speed · " + draft.rate.toFixed(2) + "×"}>
+          <input
+            type="range"
+            min=".7"
+            max="1.4"
+            step=".05"
+            value={draft.rate}
+            onChange={(e) => set({ ...draft, rate: +e.target.value })}
+          />
+        </Field>
+        <div className="well row">
+          <Preview
+            voice={draft.voice}
+            actor={a.name}
+            data={{ rate: draft.rate, direction: draft.direction }}
+            text={sample?.items[0]?.text}
+          />
+          <p>{sample?.items[0]?.text || "Listen to a voice sample"}</p>
+        </div>
+        {a.id && !fixed && (
+          <details>
+            <summary>Merge a duplicate character</summary>
+            <Field label="Move all lines and aliases to">
+              <select value={target} onChange={(e) => merge(e.target.value)}>
+                <option value="">Keep separate</option>
+                {book.actors
+                  .filter((x) => x.id !== a.id && x.name !== "Unknown")
+                  .map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+              </select>
+            </Field>
+            {target && <p>This removes {a.name} as a separate role and cannot be undone.</p>}
+          </details>
+        )}
+        <div className="actions">
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <button disabled={busy || (!voice?.available && !target)} className="primary">
+            {target ? "Merge roles" : "Save role"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+export function VoiceLibrary() {
+  const { setup, navigate, busy, play } = useApp()
+  const [group, choose] = useState(""),
+    [q, filter] = useState(""),
+    [mode, open] = useState(""),
+    [text, type] = useState("When the tide turned, the whole town could hear the bell.")
+  const available = setup.voices.filter((v) => v.available)
+  return (
+    <>
+      <header>
+        <div>
+          <h1>Voice library</h1>
+          <p>Audition voices with the same line before assigning a role.</p>
+        </div>
+        <div className="row">
+          <button
+            disabled={busy || !setup.clone}
+            title={!setup.clone ? "Install Qwen Base first" : ""}
+            onClick={() => open("import")}
+          >
+            <FileUp />
+            Import
+          </button>
+          <button
+            disabled={busy || !setup.design}
+            title={!setup.design ? "Install Qwen VoiceDesign first" : ""}
+            className="primary"
+            onClick={() => open("design")}
+          >
+            <Sparkles />
+            Design voice
+          </button>
+        </div>
+      </header>
+      <div className="panel padded">
+        <Field label="Audition text">
+          <input value={text} maxLength={300} onChange={(e) => type(e.target.value)} />
+        </Field>
+      </div>
+      <div className="between view-header">
+        <div className="row">
+          <label className="search">
+            <Search />
+            <input
+              type="search"
+              placeholder="Search voices"
+              onChange={(e) => filter(e.target.value)}
+              value={q}
+            />
+          </label>
+          <select
+            aria-label="Voice engine"
+            value={group}
+            onChange={(e) => choose(e.target.value)}
+            className="compact"
+          >
+            <option value="">All engines</option>
+            {[...new Set(available.map((v) => v.engine))].map((g) => (
+              <option value={g} key={g}>
+                {engine(g)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <button className="ghost" onClick={() => navigate("Connections")}>
+          <Plus />
+          Connect a voice model
+        </button>
+      </div>
+      <div className="voices-grid">
+        {available
+          .filter(
+            (v) =>
+              (!group || v.engine === group) &&
+              (v.name + " " + v.detail).toLowerCase().includes(q.toLowerCase()),
+          )
+          .map((v) => (
+            <div key={v.id} className="voicecard panel">
+              <div className="between">
+                <span className="eyebrow">{engine(v.engine)}</span>
+                <Preview voice={v.id} text={text} />
+              </div>
+              <h3>{v.name}</h3>
+              <p>{v.detail}</p>
+              {v.audio && (
+                <button className="link small" onClick={() => play([{ audio: v.audio!, text: v.name }])}>
+                  <Play />
+                  Original sample
+                </button>
+              )}
+            </div>
+          ))}
+      </div>
+      {!setup.clone && (
+        <p className="well">
+          For voice design and imported samples, install the optional Qwen models with Setup Qwen.cmd.
+        </p>
+      )}
+      {mode && <CreateVoice design={mode === "design"} close={() => open("")} />}
+    </>
+  )
+}
+
+function CreateVoice({ design, close }: { design: boolean; close: () => void }) {
+  const { run, refresh, error, busy, play } = useApp()
+  const [file, select] = useState<File>()
+  async function submit(data: FormData) {
+    if (design) {
+      close()
+      await run({ kind: "design", ...Object.fromEntries(data), seed: Math.floor(Math.random() * 100000) })
+    } else if (file) {
+      data.set("file", file)
+      const result = await api<{ audio: string; message: string }>("voices", data)
+      await refresh()
+      close()
+      play([{ audio: result.audio, text: result.message }])
+    }
+  }
+  return (
+    <Modal
+      title={design ? "Design a voice" : "Import a voice sample"}
+      subtitle={
+        design
+          ? "Qwen3-TTS creates a reusable reference on this PC."
+          : "Use a clean, single-speaker clip. Only the first 25 seconds are kept."
+      }
+      close={close}
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          submit(new FormData(e.currentTarget)).catch(error)
+        }}
+      >
+        <Field label="Voice name">
+          <input name="name" required placeholder="e.g. The cartographer" />
+        </Field>
+        {design ? (
+          <>
+            <Field label="Voice description">
+              <textarea
+                required
+                name="description"
+                rows={3}
+                placeholder="A thoughtful older woman with a low register and gentle British accent."
+              />
+            </Field>
+            <Field label="Audition script">
+              <textarea
+                name="text"
+                required
+                rows={3}
+                defaultValue="Every night I waited for the light to come back. And tonight, at last, it did."
+              />
+            </Field>
+          </>
+        ) : (
+          <>
+            <label className="filebox">
+              <FileUp />
+              {file?.name || "Choose WAV, MP3 or FLAC"}
+              <input
+                type="file"
+                accept=".wav,.mp3,.flac"
+                className="sr"
+                onChange={(e) => select(e.target.files?.[0])}
+              />
+            </label>
+            <Field label="Exact transcript" hint="Including the spoken words helps Qwen match the voice.">
+              <textarea name="transcript" rows={3} />
+            </Field>
+            <label className="check">
+              <input type="checkbox" required /> I have permission to use this voice.
+            </label>
+          </>
+        )}
+        <div className="actions">
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <button className="primary" disabled={busy || (!design && !file)}>
+            <Mic2 />
+            {design ? "Create & listen" : "Save reference"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+export function Words() {
+  const book = useBook(),
+    { revision, error, refresh, note, busy } = useApp()
+  const [active, set] = useState<Partial<Word>>(),
+    [q, filter] = useState("")
+  const suggestions = useLoad(
+    () => api<{ word: string; count: number }[]>("books/" + book.id + "/vocabulary"),
+    [revision],
+  )
+  async function load(file: File) {
+    const data = new FormData()
+    data.set("file", file)
+    const count = await api<number>("books/" + book.id + "/dictionary", data)
+    await refresh()
+    note(n(count) + " pronunciations imported for this book.")
+  }
+  return (
+    <>
+      <header>
+        <div>
+          <h1>Pronunciations</h1>
+          <p>Change how a word sounds while keeping the script and captions intact.</p>
+        </div>
+        <button className="primary" onClick={() => set({})}>
+          <Plus />
+          Add word
+        </button>
+      </header>
+      <div className="between view-header">
+        <label className="search">
+          <Search />
+          <input type="search" placeholder="Find a word" value={q} onChange={(e) => filter(e.target.value)} />
+        </label>
+        <label className="btn">
+          <FileUp />
+          Import dictionary
+          <input
+            className="sr"
+            type="file"
+            disabled={busy}
+            accept=".csv,.json,.txt,.tsv"
+            onChange={(e) => {
+              if (e.target.files?.length) load(e.target.files[0]).catch(error)
+              e.target.value = ""
+            }}
+          />
+        </label>
+      </div>
+      <div className="panel">
+        {book.words.length ? (
+          book.words
+            .filter((w) => w.word.toLowerCase().includes(q.toLowerCase()))
+            .map((w) => (
+              <div key={w.id} className="cast-row word-row">
+                <strong>{w.word}</strong>
+                <div>
+                  <span>{w.fallback}</span>
+                  <p>{w.ipa && "/" + w.ipa + "/"}</p>
+                </div>
+                <small>{w.scope === "actor" ? w.actor : w.scope}</small>
+                <button className="small" onClick={() => set(w)}>
+                  <Pencil />
+                  Edit
+                </button>
+              </div>
+            ))
+        ) : (
+          <Empty>
+            <BookOpen />
+            <h3>Your dictionary is empty</h3>
+            <p>Add a name or an invented word, then listen to the result.</p>
+          </Empty>
+        )}
+      </div>
+      <p className="hint">
+        Import UTF-8 CSV or JSON with word, ipa and fallback fields, or tab-separated text in that order.
+        Imports apply to this book.
+      </p>
+      {suggestions && suggestions.length > 0 && (
+        <>
+          <h3 className="subhead">Words to check</h3>
+          <div className="row wrap">
+            {suggestions.map((s) => (
+              <button className="chip" key={s.word} onClick={() => set({ word: s.word })}>
+                {s.word}
+                <small>{s.count}</small>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {active && <WordForm entry={active} close={() => set(undefined)} />}
+    </>
+  )
+}
+export function WordForm({ entry, line, close }: { entry?: Partial<Word>; line?: Line; close: () => void }) {
+  const book = useBook(),
+    { busy, error, refresh } = useApp()
+  const [w, set] = useState<Word>({
+    word: "",
+    scope: line ? "line" : "book",
+    ipa: "",
+    fallback: "",
+    actor: line?.speaker || "Narrator",
+    line: line?.id || "",
+    ...entry,
+  })
+  const [voice, choose] = useState(
+    book.actors.find((a) => a.name === (line?.speaker || "Narrator"))?.voice || "mesmer:edwin",
+  )
+  const [remove, ask] = useState(false)
+  const update = (k: string, v: string) => set({ ...w, [k]: v })
+  const valid = w.word.trim() && (w.fallback.trim() || w.ipa.trim())
+  async function save() {
+    if (remove) await api("words/" + w.id, undefined, "DELETE")
+    else await api("books/" + book.id + "/words", w)
+    await refresh()
+    close()
+  }
+  return (
+    <Modal title={entry?.id ? "Edit pronunciation" : "Add pronunciation"} close={close}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          save().catch(error)
+        }}
+      >
+        {line && <p className="well">{line.text}</p>}
+        <div className="two">
+          <Field label="Original word">
+            <input
+              value={w.word}
+              required
+              disabled={!!w.id}
+              onChange={(e) => update("word", e.target.value)}
+            />
+          </Field>
+          <Field label="Applies to">
+            <select value={w.scope} disabled={!!w.id} onChange={(e) => update("scope", e.target.value)}>
+              {w.line && <option value="line">This line</option>}
+              <option value="book">This book</option>
+              <option value="actor">One character</option>
+              {book.series && <option value="series">This series</option>}
+              <option value="global">Every book</option>
+            </select>
+          </Field>
+        </div>
+        {w.scope === "actor" && (
+          <Field label="Character">
+            <select disabled={!!w.id} value={w.actor} onChange={(e) => update("actor", e.target.value)}>
+              <option disabled value="">
+                Choose character
+              </option>
+              {book.actors.map((a) => (
+                <option key={a.id}>{a.name}</option>
+              ))}
+            </select>
+          </Field>
+        )}
+        <Field label="Spoken spelling" hint="Used by Qwen and connected voice models.">
+          <input
+            placeholder="GRAY-hay-vun"
+            value={w.fallback}
+            onChange={(e) => update("fallback", e.target.value)}
+          />
+        </Field>
+        <Field label="IPA · optional" hint="Mesmer approximates IPA. Other engines use the spelling above.">
+          <input placeholder="ˈɡreɪheɪvən" value={w.ipa} onChange={(e) => update("ipa", e.target.value)} />
+        </Field>
+        <div className="keyboard">
+          {[..."ˈˌːəæɑɒɔɛɪʊʌɜðθŋʃʒɡɹ"].map((k) => (
+            <button type="button" key={k} onClick={() => update("ipa", w.ipa + k)}>
+              {k}
+            </button>
+          ))}
+        </div>
+        <div className="row">
+          <VoiceSelect value={voice} onChange={choose} />
+          <Preview
+            voice={voice}
+            text={w.word}
+            label="Hear word"
+            data={{ word: w.word, ipa: w.ipa, fallback: w.fallback }}
+          />
+        </div>
+        {line && (
+          <Preview
+            voice={voice}
+            label="Hear in context"
+            text={line.text}
+            data={{ word: w.word, ipa: w.ipa, fallback: w.fallback }}
+          />
+        )}
+        <div className="actions">
+          {w.id && (
+            <button type="button" disabled={busy} className="ghost push danger" onClick={() => ask(!remove)}>
+              <Trash2 />
+              {remove ? "Keep word" : "Remove"}
+            </button>
+          )}
+          <button type="button" onClick={close}>
+            Cancel
+          </button>
+          <button className="primary" disabled={!valid || busy || (w.scope === "actor" && !w.actor)}>
+            <Check />
+            {remove ? "Confirm removal" : "Save word"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
