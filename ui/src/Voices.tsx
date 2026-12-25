@@ -11,7 +11,9 @@ import {
   BookOpen,
   Search,
   Check,
+  Headphones,
 } from "lucide-react"
+import { BlindAudition } from "./Audition"
 import {
   api,
   useApp,
@@ -44,7 +46,11 @@ export function Cast() {
       <header>
         <div>
           <h1>Voice cast</h1>
-          <p>Choose a voice for each speaker. Locked takes stay as recorded.</p>
+          <p>
+            {book.solo
+              ? "Your character voices are saved for full cast mode."
+              : "Choose a voice for each speaker. Locked takes stay as recorded."}
+          </p>
         </div>
         <div className="row">
           <button onClick={() => batchMode(true)}>Recast all</button>
@@ -59,6 +65,16 @@ export function Cast() {
           </button>
         </div>
       </header>
+      {book.solo && (
+        <div className="well between">
+          <span>
+            <strong>One voice is on.</strong> The narrator reads every part.
+          </span>
+          <button className="link" onClick={() => navigate("Overview")}>
+            Change on Overview <ArrowRight />
+          </button>
+        </div>
+      )}
       <div className="between view-header">
         <label className="search">
           <Search />
@@ -228,7 +244,7 @@ function ActorForm({ actor: a, close }: { actor: Actor; close: () => void }) {
         <Field label="Voice">
           <VoiceSelect value={draft.voice} onChange={(voice) => set({ ...draft, voice })} />
         </Field>
-        <Field label="Direction" hint="For engines that support instructions, including Qwen presets.">
+        <Field label="Direction" hint="Only voices that support acting instructions use this note.">
           <input
             value={draft.direction}
             onChange={(e) => set({ ...draft, direction: e.target.value })}
@@ -272,6 +288,9 @@ function ActorForm({ actor: a, close }: { actor: Actor; close: () => void }) {
             {target && <p>This removes {a.name} as a separate role and cannot be undone.</p>}
           </details>
         )}
+        {a.id && book.actors.find((actor) => actor.id === a.id)?.voice !== draft.voice && (
+          <small>Saving a new voice clears this role’s unlocked takes. Locked takes stay as recorded.</small>
+        )}
         <div className="actions">
           <button type="button" onClick={close}>
             Cancel
@@ -285,24 +304,45 @@ function ActorForm({ actor: a, close }: { actor: Actor; close: () => void }) {
   )
 }
 
+const previewLine = "When the tide turned, the whole town could hear the bell."
+
 export function VoiceLibrary() {
-  const { setup, navigate, busy, play } = useApp()
+  const { setup, navigate, busy, play, book, stop, refresh, error, note } = useApp()
+  const narrator = book?.actors.find((a) => a.name === "Narrator")
   const [group, choose] = useState(""),
     [q, filter] = useState(""),
     [mode, open] = useState(""),
-    [text, type] = useState("When the tide turned, the whole town could hear the bell.")
+    [text, type] = useState(previewLine),
+    [draft, cast] = useState<Actor>()
   const available = setup.voices.filter((v) => v.available)
+  const preferred = available.find((v) => v.id === setup.preferred_narrator)
+  async function resetNarrator() {
+    await api("preferred-narrator", { voice: "" })
+    await refresh()
+    note("New books will use the original narrator. Your existing cast is unchanged.")
+  }
   return (
     <>
       <header>
         <div>
           <h1>Voice library</h1>
-          <p>Audition voices with the same line before assigning a role.</p>
+          <p>Try a voice or compare two readings side by side.</p>
         </div>
         <div className="row">
           <button
+            disabled={busy || available.length < 2}
+            title={available.length < 2 ? "Add at least two voices to compare them." : undefined}
+            onClick={() => {
+              stop()
+              open("audition")
+            }}
+          >
+            <Headphones />
+            Blind audition
+          </button>
+          <button
             disabled={busy || !setup.clone}
-            title={!setup.clone ? "Install Qwen Base first" : ""}
+            title={!setup.clone ? "Install Breeze, Fish Audio or Qwen Base first" : ""}
             onClick={() => open("import")}
           >
             <FileUp />
@@ -310,7 +350,7 @@ export function VoiceLibrary() {
           </button>
           <button
             disabled={busy || !setup.design}
-            title={!setup.design ? "Install Qwen VoiceDesign first" : ""}
+            title={!setup.design ? "Install Breeze or Qwen VoiceDesign first" : ""}
             className="primary"
             onClick={() => open("design")}
           >
@@ -320,6 +360,19 @@ export function VoiceLibrary() {
         </div>
       </header>
       <div className="panel padded">
+        {preferred && (
+          <div className="between">
+            <span>
+              New books use{" "}
+              <strong>
+                {preferred.name} · {engine(preferred.engine)}
+              </strong>
+            </span>
+            <button className="link" disabled={busy} onClick={() => resetNarrator().catch(error)}>
+              Reset narrator
+            </button>
+          </div>
+        )}
         <Field label="Audition text">
           <input value={text} maxLength={300} onChange={(e) => type(e.target.value)} />
         </Field>
@@ -359,7 +412,7 @@ export function VoiceLibrary() {
           .filter(
             (v) =>
               (!group || v.engine === group) &&
-              (v.name + " " + v.detail).toLowerCase().includes(q.toLowerCase()),
+              (v.name + " " + v.detail + " " + engine(v.engine)).toLowerCase().includes(q.toLowerCase()),
           )
           .map((v) => (
             <div key={v.id} className="voicecard panel">
@@ -378,19 +431,44 @@ export function VoiceLibrary() {
             </div>
           ))}
       </div>
-      {!setup.clone && (
+      {(!setup.clone || !setup.design) && (
         <p className="well">
-          For voice design and imported samples, install the optional Qwen models with Setup Qwen.cmd.
+          {!setup.clone && "Import samples with Breeze, Fish Audio or Qwen Base. "}
+          {!setup.design && "Design voices with Breeze or Qwen VoiceDesign. "}
+          Run Setup narrators.cmd or Setup Qwen.cmd to install a model.
         </p>
       )}
-      {mode && <CreateVoice design={mode === "design"} close={() => open("")} />}
+      {mode === "audition" && (
+        <BlindAudition
+          initialText={text === previewLine ? undefined : text}
+          close={() => open("")}
+          chooseNarrator={
+            narrator &&
+            ((voice) => {
+              open("")
+              cast({ ...narrator, voice })
+            })
+          }
+        />
+      )}
+      {draft && <ActorForm actor={draft} close={() => cast(undefined)} />}
+      {(mode === "import" || mode === "design") && (
+        <CreateVoice design={mode === "design"} close={() => open("")} />
+      )}
     </>
   )
 }
 
 function CreateVoice({ design, close }: { design: boolean; close: () => void }) {
-  const { run, refresh, error, busy, play } = useApp()
+  const { setup, run, refresh, error, busy, play } = useApp()
   const [file, select] = useState<File>()
+  const designers = setup.design_engines ?? ["qwen"]
+  const references = setup.reference_engines ?? ["qwen"]
+  const needsTranscript = !references.includes("qwen")
+  const withTranscript = references
+    .filter((id) => id !== "qwen")
+    .map(engine)
+    .join(" and ")
   async function submit(data: FormData) {
     if (design) {
       close()
@@ -408,8 +486,8 @@ function CreateVoice({ design, close }: { design: boolean; close: () => void }) 
       title={design ? "Design a voice" : "Import a voice sample"}
       subtitle={
         design
-          ? "Qwen3-TTS creates a reusable reference on this PC."
-          : "Use a clean, single-speaker clip. Only the first 25 seconds are kept."
+          ? `Create a reusable sample on this PC${designers.length === 1 ? " with " + engine(designers[0]) : ""}.`
+          : "Choose a clean recording of one speaker. Only the first 25 seconds are saved on this PC."
       }
       close={close}
     >
@@ -424,6 +502,19 @@ function CreateVoice({ design, close }: { design: boolean; close: () => void }) 
         </Field>
         {design ? (
           <>
+            {designers.length > 1 ? (
+              <Field label="Voice designer">
+                <select name="design_engine">
+                  {designers.map((id) => (
+                    <option key={id} value={id}>
+                      {engine(id)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            ) : (
+              <input type="hidden" name="design_engine" value={designers[0]} />
+            )}
             <Field label="Voice description">
               <textarea
                 required
@@ -432,7 +523,7 @@ function CreateVoice({ design, close }: { design: boolean; close: () => void }) 
                 placeholder="A thoughtful older woman with a low register and gentle British accent."
               />
             </Field>
-            <Field label="Audition script">
+            <Field label="Audition script" hint="Keep it under 25 seconds.">
               <textarea
                 name="text"
                 required
@@ -453,8 +544,15 @@ function CreateVoice({ design, close }: { design: boolean; close: () => void }) 
                 onChange={(e) => select(e.target.files?.[0])}
               />
             </label>
-            <Field label="Exact transcript" hint="Including the spoken words helps Qwen match the voice.">
-              <textarea name="transcript" rows={3} />
+            <Field
+              label={needsTranscript ? "Exact transcript" : "Exact transcript (optional)"}
+              hint={
+                withTranscript
+                  ? `Type the exact words in the saved clip to use ${withTranscript}.`
+                  : "Including the spoken words helps Qwen match the voice."
+              }
+            >
+              <textarea name="transcript" required={needsTranscript} rows={3} />
             </Field>
             <label className="check">
               <input type="checkbox" required /> I have permission to use this voice.

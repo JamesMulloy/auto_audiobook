@@ -6,7 +6,20 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from .db import actor_for, add, change, db, dictionary, invalidate, one, rows, touch, uid
+from .db import (
+    actor_for,
+    add,
+    change,
+    db,
+    dictionary,
+    invalidate,
+    is_solo,
+    one,
+    rows,
+    set_preference,
+    touch,
+    uid,
+)
 
 
 class BookDetails(BaseModel):
@@ -35,6 +48,33 @@ class Actor(BaseModel):
     rate: float = Field(default=1, ge=0.7, le=1.4)
 
 
+def _narrator(con, book):
+    return one(con, "SELECT * FROM actors WHERE book=? AND name='Narrator'", book)
+
+
+def _switch_mode(con, book, solo, narrator):
+    # Only roles that differ from the solo performance need fresh takes in either direction.
+    invalidate(
+        con,
+        book,
+        """speaker IN (SELECT name FROM actors WHERE book=? AND
+        (voice<>? OR rate<>? OR direction<>?))""",
+        book,
+        narrator["voice"],
+        narrator["rate"],
+        narrator["direction"],
+    )
+    set_preference(con, "solo:" + book, "1" if solo else "")
+
+
+def set_solo(book, solo):
+    with db() as con:
+        narrator = _narrator(con, book)
+        if is_solo(con, book) != solo:
+            _switch_mode(con, book, solo, narrator)
+            touch(con, book)
+
+
 def cast(book, actor, fields):
     with db() as con:
         item = fields.model_dump()
@@ -53,7 +93,10 @@ def cast(book, actor, fields):
         if actor:
             old = one(con, "SELECT * FROM actors WHERE book=? AND id=?", book, actor)
             if any(item[k] != old[k] for k in ("voice", "rate", "direction")):
-                invalidate(con, book, "speaker=?", old["name"])
+                if not is_solo(con, book):
+                    invalidate(con, book, "speaker=?", old["name"])
+                elif old["name"] == "Narrator":
+                    invalidate(con, book)
             if name != old["name"]:
                 if old["name"] in ("Unknown", "Narrator"):
                     raise ValueError("Use another character for this role.")
@@ -99,6 +142,7 @@ def merge(book, actor, target):
 def recast(book, voices, keep_narrator):
     """Assign voices in order of speaking frequency. Keep saved locked files."""
     with db() as con:
+        solo_narrator = _narrator(con, book) if is_solo(con, book) else None
         actors = rows(
             con,
             """SELECT a.*,count(*) AS frequency FROM actors a JOIN chapters c ON c.book=a.book
@@ -114,9 +158,12 @@ def recast(book, voices, keep_narrator):
             voice = voices[index % len(voices)]
             index += 1
             if a["voice"] != voice:
-                invalidate(con, book, "speaker=?", a["name"])
+                if not solo_narrator:
+                    invalidate(con, book, "speaker=?", a["name"])
                 change(con, "actors", a["id"], dict(voice=voice))
                 changed += 1
+        if solo_narrator:
+            _switch_mode(con, book, False, solo_narrator)
         touch(con, book)
     return changed
 

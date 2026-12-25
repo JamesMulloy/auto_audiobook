@@ -91,11 +91,11 @@ def cover_image(content):
     return name
 
 
-def ingest(file, title, author, series, profile, job, illustration=None):
+def ingest(file, title, author, series, profile, job, illustration=None, *, paragraphs=False):
     book = uid()
     try:
         job.progress(0, 0, "Reading the book and finding speakers…")
-        data = import_book(file, profile=profile, progress=job.progress)
+        data = import_book(file, profile=profile, progress=job.progress, paragraphs=paragraphs)
         if illustration and illustration.is_file():
             data["cover"] = illustration.read_bytes()
         if data["title"] == file.stem and file.stem == "Pasted text":
@@ -126,6 +126,7 @@ def publish(info, lines, formats, job, chapter=""):
     data = {k: info[k] for k in ("id", "title", "author", "series", "profile", "language")}
     data.update(
         cover=str(MEDIA / info["cover"]) if info["cover"] else "",
+        solo=info["solo"],
         characters=info["actors"],
         pronunciations=info["words"],
     )
@@ -193,7 +194,12 @@ def perform(action, job):
         if not action.name.strip() or not action.description.strip() or not action.text.strip():
             raise ValueError("Enter a name, voice description and audition text.")
         return audio.add_voice(
-            action.name, action.description, action.text, language=action.language, seed=action.seed
+            action.name,
+            action.description,
+            action.text,
+            language=action.language,
+            seed=action.seed,
+            design_engine=action.design_engine,
         )
     info = project(action.book) if action.book else {}
     if action.kind == "preview":
@@ -210,6 +216,7 @@ def perform(action, job):
             sample,
             action.rate,
             action.direction,
+            audition=action.audition,
         )
     if not info:
         raise ValueError("Open a book first.")

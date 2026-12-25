@@ -26,11 +26,16 @@ from .db import (
     db,
     export_folder,
     init,
+    installed_local_voice,
+    is_solo,
     library,
+    local_voices,
     one,
+    preferred_narrator,
     project,
     rows,
     select_lines,
+    set_preference,
     touch,
 )
 from .work import cover_image, ingest, job, perform
@@ -107,16 +112,39 @@ def stop():
 
 @app.get("/api/setup")
 def setup():
+    voices = audio.catalog()
+    references = engines.reference_engines()
+    designers = ["breeze"] if "breeze" in references else []
+    if engines.qwen_ready("voicedesign"):
+        designers.append("qwen")
+    with db() as con:
+        narrator = preferred_narrator(con, voices)
     return dict(
         connections=providers.get_connections(),
-        voices=audio.catalog(),
-        design=engines.qwen_ready("voicedesign"),
-        clone=engines.qwen_ready(),
+        preferred_narrator=narrator,
+        voices=voices,
+        design=bool(designers),
+        design_engines=designers,
+        clone=bool(references),
+        reference_engines=references,
         audit=engines.audit_ready(),
         folder=str(ROOT),
         output=str(export_folder()),
         desktop=hasattr(app.state, "choose_folder"),
     )
+
+
+class NarratorPreference(BaseModel):
+    voice: str = Field(max_length=400)
+
+
+@app.post("/api/preferred-narrator")
+def save_preferred_narrator(data: NarratorPreference):
+    with db() as con:
+        if data.voice and not installed_local_voice(data.voice, local_voices(con)):
+            raise ValueError("Choose an installed local narrator.")
+        set_preference(con, "preferred_narrator", data.voice)
+    return True
 
 
 @app.post("/api/destination")
@@ -154,6 +182,7 @@ def upload(
     series: str = Form(""),
     profile: str = Form("fiction"),
     demo: bool = Form(False),
+    paragraphs: bool = Form(False),
 ):
     folder = Path(tempfile.mkdtemp(dir=ROOT))
     try:
@@ -187,7 +216,11 @@ def upload(
             raise ValueError("Select a file or paste some text.")
         illustration = WEB / "sample.png" if demo else None
         return job.start(
-            "Import book", "", lambda j: ingest(path, title, author, series, profile, j, illustration)
+            "Import book",
+            "",
+            lambda j: ingest(
+                path, title, author, series, profile, j, illustration, paragraphs=paragraphs
+            ),
         )
     except Exception:
         for item in folder.iterdir():
@@ -280,6 +313,16 @@ def split(line: str, position: int):
 @app.post("/api/books/{book}/cast")
 def save_actor(book: str, data: editing.Actor, actor: str = ""):
     editing.cast(book, actor, data)
+    return True
+
+
+class NarrationMode(BaseModel):
+    solo: bool
+
+
+@app.post("/api/books/{book}/solo")
+def set_narration_mode(book: str, data: NarrationMode):
+    editing.set_solo(book, data.solo)
     return True
 
 
@@ -380,11 +423,18 @@ def discover(data: providers.Connection):
 
 @app.post("/api/voices")
 def voice(name: str = Form(...), transcript: str = Form(""), file: UploadFile = File(...)):
-    if not engines.qwen_ready():
-        raise ValueError("Install Qwen Base to use recorded voices.")
+    references = engines.reference_engines()
+    if not references:
+        raise ValueError("Install Breeze, Fish Audio or Qwen Base to use a recorded voice.")
+    if not name.strip():
+        raise ValueError("Enter a name for this voice.")
+    if "qwen" not in references and not transcript.strip():
+        raise ValueError("Breeze and Fish Audio need an exact transcript of the sample.")
+    if "\x00" in transcript:
+        raise ValueError("Enter a transcript without null characters.")
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         path = save_upload(file, Path(tmp), 50)
-        return audio.add_voice(name, "Imported reference", transcript, path)
+        return audio.add_voice(name.strip(), "Imported reference", transcript.strip(), path)
 
 
 class Action(BaseModel):
@@ -400,6 +450,7 @@ class Action(BaseModel):
     text: str = Field(default="", max_length=3000)
     name: str = ""
     description: str = ""
+    design_engine: Literal["qwen", "breeze"] = "qwen"
     language: str = "English"
     seed: int = Field(default=42, ge=0, le=2147483647)
     word: str = ""
@@ -410,6 +461,7 @@ class Action(BaseModel):
     ] = []
     confirmed: list[str] = []
     check_speech: bool = False
+    audition: bool = False
     flags: bool = False
     provider: str = ""
 
@@ -437,11 +489,15 @@ def usage(data: Action):
                 data.flags,
             )
             return dict(ids=[data.provider], **result)
+        if data.kind == "export" and not set(data.formats) - {"csv", "json"}:
+            return dict(ids=[], lines=0, chars=0)
         selected = rows(
             con,
-            """SELECT a.voice, l.audio, l.kind,length(l.text) AS chars FROM lines l
-            JOIN chapters c ON c.id=l.chapter JOIN actors a ON a.book=c.book AND a.name=l.speaker
+            """SELECT a.voice,l.audio,l.kind,l.locked,length(l.text) AS chars FROM lines l
+            JOIN chapters c ON c.id=l.chapter JOIN actors a ON a.book=c.book
+            AND a.name=CASE WHEN ? THEN 'Narrator' ELSE l.speaker END
             WHERE c.book=? AND (?='' OR c.id=?) AND (?='' OR l.id=?) ORDER BY c.idx,l.idx LIMIT ?""",
+            is_solo(con, data.book),
             data.book,
             data.chapter,
             data.chapter,
@@ -453,6 +509,7 @@ def usage(data: Action):
         line
         for line in selected
         if line["voice"].startswith("external:")
+        and not line["locked"]
         and line["kind"] != "silence"
         and (data.kind == "retake" or not line["audio"] or not (MEDIA / line["audio"]).exists())
     ]

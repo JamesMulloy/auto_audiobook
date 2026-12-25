@@ -68,9 +68,9 @@ def _flow(blocks, profile):
         yield Block("\n".join(p.text for p in pending), issue=pending[0].issue)
 
 
-def parse_text(text: str, *, profile: str = "fiction") -> dict:
+def parse_text(text: str, *, profile: str = "fiction", paragraphs: bool = False) -> dict:
     _check(text)
-    return make_book(_flow(lines(text, numbered=True), profile), profile=profile)
+    return make_book(_flow(lines(text, numbered=True), profile), profile=profile, paragraphs=paragraphs)
 
 
 def _xml(data: bytes):
@@ -426,7 +426,7 @@ def _has_scan(page, area):
     return False
 
 
-def import_book(path: Path, *, profile: str = "fiction", progress=None) -> dict:
+def import_book(path: Path, *, profile: str = "fiction", progress=None, paragraphs=False) -> dict:
     path = Path(path)
     suffix = path.suffix.lower()
     warnings, cover = [], None
@@ -474,4 +474,5 @@ def import_book(path: Path, *, profile: str = "fiction", progress=None) -> dict:
         cover=cover,
         warnings=list(dict.fromkeys(warnings)),
         profile=profile,
+        paragraphs=paragraphs,
     )

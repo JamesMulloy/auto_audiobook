@@ -3,26 +3,24 @@
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import tempfile
+from itertools import chain, groupby
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
 
 from . import providers
-from .db import MEDIA, change, db, one, rows, touch, uid
+from .db import MEDIA, change, db, local_voices, one, touch, uid
 from .pronunciation import Lexicon
 
 
 def catalog():
-    from . import engines
-
-    items = engines.catalog()
     with db() as con:
-        for v in rows(con, "SELECT * FROM voices ORDER BY rowid DESC"):
-            items.append(dict(**v, engine="library", available=engines.qwen_ready("base")))
+        items = local_voices(con)
     for p in providers.get_connections():
         if p["kind"] == "speech":
             for name in providers.voice_names(providers.Connection(**p)):
@@ -117,6 +115,12 @@ def speak(voice, text, instructions, language, speed, seed, ipa, confirmed, fres
         ipa,
         providers.fingerprint(connection) if connection else "",
     ]
+    engine, _, key = voice.partition(":")
+    if engine in ("breeze", "fish") and not key.startswith("library:"):
+        from .narrators import reference
+
+        ref, prompt = reference(engine, key)
+        fingerprint.extend([ref.stat().st_mtime_ns, prompt])
     if fresh:
         fingerprint.append(uid())
     name = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest() + ".wav"
@@ -129,10 +133,14 @@ def speak(voice, text, instructions, language, speed, seed, ipa, confirmed, fres
             providers.speak(connection, external, text, instructions, language, raw)
         else:
             kwargs = {}
-            if voice.startswith("library:"):
+            saved = key if engine in ("breeze", "fish") else voice
+            if saved.startswith("library:"):
                 with db() as con:
-                    v = one(con, "SELECT * FROM voices WHERE id=?", voice)
-                kwargs.update(reference=MEDIA / v["audio"], transcript=v["transcript"])
+                    v = one(con, "SELECT * FROM voices WHERE id=?", saved)
+                ref = (MEDIA / v["audio"]).resolve()
+                if ref.parent != MEDIA.resolve() or not ref.is_file():
+                    raise ValueError("Voice sample missing. Import the recording again.")
+                kwargs.update(reference=ref, transcript=v["transcript"] or "")
             elif ipa:
                 kwargs["ipa"] = ipa
             engines.synthesize(
@@ -142,7 +150,9 @@ def speak(voice, text, instructions, language, speed, seed, ipa, confirmed, fres
     return name, seconds
 
 
-def add_voice(name, description, transcript, path=None, language="English", seed=42):
+def add_voice(
+    name, description, transcript, path=None, language="English", seed=42, design_engine="qwen"
+):
     from . import engines
 
     key = uid()
@@ -150,7 +160,11 @@ def add_voice(name, description, transcript, path=None, language="English", seed
     with tempfile.TemporaryDirectory(dir=MEDIA) as tmp:
         if not path:
             path = Path(tmp) / "design.wav"
-            engines.design(description, transcript, path, seed=seed, language=language)
+            engines.design(
+                description, transcript, path, seed=seed, language=language, engine=design_engine
+            )
+            if design_engine == "breeze" and sf.info(path).duration > 25:
+                raise ValueError("The audition ran over 25 seconds. Try a shorter script.")
         else:
             import shutil
 
@@ -164,8 +178,26 @@ def add_voice(name, description, transcript, path=None, language="English", seed
     return dict(voice=add_id, audio=out.name, message=f"{name} is in your voice library.")
 
 
+def _recording_order(lines, actors):
+    """Load each large model once per chapter. Keep provider calls in script order."""
+    for _, chapter in groupby(lines, key=lambda line: line["number"]):
+        queue = list(chapter)
+        slots, groups = [], {}
+        for i, line in enumerate(queue):
+            engine = actors[line["speaker"]]["voice"].partition(":")[0]
+            if engine in {"breeze", "fish", "qwen", "library"}:
+                slots.append(i)
+                groups.setdefault("qwen" if engine == "library" else engine, []).append(line)
+        for i, line in zip(slots, chain.from_iterable(groups.values()), strict=True):
+            queue[i] = line
+        yield from queue
+
+
 def render(project, lines, confirmed, job, retake=False):
     actors = {a["name"]: a for a in project["actors"]}
+    if project.get("solo"):
+        # Keep the line's speaker for script labels and character-specific pronunciations.
+        actors = dict.fromkeys(actors, actors["Narrator"])
     lex = Lexicon(project["words"])
     spoken = [line for line in lines if line["kind"] != "silence"]
     todo = [
@@ -178,7 +210,7 @@ def render(project, lines, confirmed, job, retake=False):
         if v.startswith("external:") and v.split(":", 2)[1] not in confirmed:
             raise ValueError("Confirm all selected voice connections before recording.")
     with db() as con:
-        for i, line in enumerate(todo):
+        for i, line in enumerate(_recording_order(todo, actors)):
             job.progress(
                 i, len(todo), f"Chapter {line['number']} · Line {line['idx']} · {line['speaker']}"
             )
@@ -241,6 +273,34 @@ def render(project, lines, confirmed, job, retake=False):
     return result
 
 
+def loudness(path: Path) -> float | None:
+    """Measure integrated loudness so a blind comparison can attenuate the louder player."""
+    try:
+        result = subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-i",
+                str(path),
+                "-af",
+                "ebur128=framelog=verbose",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            timeout=15,
+            creationflags=providers.HIDDEN,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    level = re.search(rb"\bI:\s+(-?\d+(?:\.\d+)?) LUFS", result.stderr)
+    if not result.returncode and level and float(level[1]) > -70:
+        return float(level[1])
+    return None
+
+
 def preview(
     project,
     voice,
@@ -252,6 +312,7 @@ def preview(
     rate=None,
     direction=None,
     fresh=False,
+    audition=False,
 ):
     entries = [sample] if sample else project.get("words", [])
     spoken, ipa = Lexicon(entries).apply(
@@ -269,4 +330,7 @@ def preview(
         confirmed,
         fresh=fresh,
     )
-    return dict(audio=name, message="Voice preview ready.")
+    result = dict(audio=name, message="Voice preview ready.")
+    if audition:
+        result["loudness"] = loudness(MEDIA / name)
+    return result

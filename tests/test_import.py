@@ -30,6 +30,92 @@ def _assert_preserved(book):
             assert len(segment["text"]) <= MAX_SEGMENT
 
 
+def test_paragraph_mode_groups_only_narration_and_preserves_source(tmp_path):
+    source = (
+        "Chapter One\n"
+        "The gate opened.  The rain stopped.  “Wait. Stay here,” whispered Nell. “It’s dark. Listen!”\n"
+        "“Fine. I’ll wait,” said June. The branches cracked. A fox ran.\n\n"
+        "Another day came. Nothing stirred.\n***\nDr. May stood up. Nobody moved.\n"
+        "Chapter Two\nThe tide rose. They ran.\n"
+    )
+    path = tmp_path / "Gate.txt"
+    path.write_text(source, encoding="utf-8")
+    default = import_book(path)
+    assert default == import_book(path, paragraphs=False)
+    assert default["chapters"] == parse_text(source)["chapters"]
+    assert [s["text"] for s in _script(default)[1:3]] == ["The gate opened.", "The rain stopped."]
+
+    grouped = import_book(path, paragraphs=True)
+    assert grouped["chapters"] == parse_text(source, paragraphs=True)["chapters"]
+    assert "\n".join(c["source"] for c in grouped["chapters"]) == source
+    assert _spoken(grouped) == _spoken(default)
+    assert [s["speaker"] for s in _spoken(grouped)] == ["Nell"] * 4 + ["June"] * 2
+    narration = [s for s in _script(grouped) if s["kind"] == "narration"]
+    assert [(s["scene"], s["text"]) for s in narration] == [
+        (1, "The gate opened.  The rain stopped."),
+        (1, "whispered Nell."),
+        (1, "said June. The branches cracked. A fox ran."),
+        (1, "Another day came. Nothing stirred."),
+        (2, "Dr. May stood up. Nobody moved."),
+        (1, "The tide rose. They ran."),
+    ]
+    assert narration[2]["pause"] > narration[3]["pause"]  # Keep the blank line's longer pause.
+    _assert_preserved(grouped)
+
+
+@pytest.mark.parametrize("ending", ["dusk.", "night"])
+def test_grouping_preserves_an_exact_fit_after_a_sentence_boundary(tmp_path, ending):
+    # The separator before the second take stays in the source, not in the take's budget.
+    tail = ("Leaf " * MAX_SEGMENT)[: MAX_SEGMENT - len(ending)] + ending
+    source = "Intro.  " + tail
+    path = tmp_path / "Boundary.txt"
+    path.write_text(source, encoding="utf-8")
+    grouped = import_book(path, paragraphs=True)
+    assert grouped["chapters"][0]["source"] == source
+    assert [s["text"] for s in _script(grouped)] == ["Intro.", tail]
+    _assert_preserved(grouped)
+
+
+def test_grouping_prefers_whole_sentences_and_bounds_overlong_text(tmp_path):
+    sentence = "The water rose. "
+    first = (sentence * (MAX_SEGMENT // len(sentence))).rstrip()
+    second = "The river overflowed its banks. We ran."
+    source = first + " " + second + "\n\n" + "Long, " * 100 + "end.\n\n" + "x" * (MAX_SEGMENT * 2 + 1)
+    path = tmp_path / "Water.txt"
+    path.write_text(source, encoding="utf-8")
+    grouped = import_book(path, paragraphs=True)
+    assert [s["text"] for s in _script(grouped)[:2]] == [first, second]
+    assert grouped["chapters"][0]["source"] == source
+    _assert_preserved(grouped)
+
+
+def test_grouped_takes_can_fill_the_limit_after_a_break():
+    full = "x" * (MAX_SEGMENT - 1) + "."
+    ending = " A bell rang."
+    after = "y" * (MAX_SEGMENT - len(ending) - 1) + "." + ending
+    source = full + "  " + after
+    grouped = parse_text(source, paragraphs=True)
+    assert [s["text"] for s in _script(grouped)] == [full, after]
+    _assert_preserved(grouped)
+
+
+@pytest.mark.parametrize(
+    ("profile", "text"),
+    [
+        ("fantasy", "The minstrels sang. They raised their eyes."),
+        ("letters", "Dear June. We will meet again."),
+        ("drama", "MARA: Listen. Can you hear it?"),
+        ("poetry", "A pale sky. A still pond.\nThe water shines. The moon rises."),
+    ],
+)
+def test_paragraph_mode_keeps_flagged_and_special_passages_separate(tmp_path, profile, text):
+    path = tmp_path / "Passage.txt"
+    path.write_text(text, encoding="utf-8")
+    ordinary = import_book(path, profile=profile)
+    assert any(s["review"] for s in _script(ordinary))
+    assert import_book(path, profile=profile, paragraphs=True) == ordinary
+
+
 def test_chapters_dialogue_and_review():
     source = """Chapter I — Lanterns
 

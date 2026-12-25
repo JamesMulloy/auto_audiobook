@@ -12,11 +12,13 @@ import subprocess
 import sys
 import unicodedata
 import wave
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from difflib import SequenceMatcher
 from pathlib import Path
 from threading import Lock, Timer, current_thread
 from time import monotonic
+
+from . import fish, narrators
 
 ROOT = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".local/share")) / "AutoAudiobook" / "models"
 MESMER = {
@@ -107,7 +109,7 @@ def catalog() -> list[dict]:
                     "available": available,
                 }
             )
-    return voices
+    return voices + narrators.catalog()
 
 
 class _Worker:
@@ -142,7 +144,7 @@ class _Worker:
             worker = Path(__file__).with_name("engines_audit.py")
         else:
             executable = sys.executable
-            worker = Path(__file__).with_name("engines_qwen.py")
+            worker = Path(__file__).with_name(f"engines_{self.name}.py")
         log = folder / "worker.log"
         if log.exists() and log.stat().st_size > 2_000_000:
             log.replace(folder / "worker.previous.log")
@@ -192,6 +194,14 @@ class _Worker:
 
 
 _mesmer, _qwen, _audit = _Worker("mesmer"), _Worker("qwen"), _Worker("audit")
+_breeze = _Worker("breeze")
+
+
+def _release_gpu(keep=None):
+    # One large voice model at a time. A checker or a CPU voice may coexist with it.
+    for backend in (_breeze, fish, _qwen):
+        if backend is not keep:
+            backend.stop()
 
 
 def _schedule_release(delay):
@@ -211,7 +221,7 @@ def _release_if_idle():
             _schedule_release(remaining)
             return
         _idle_timer = None
-        _qwen.stop()
+        _release_gpu()
         _mesmer.stop()
         _audit.stop()
 
@@ -223,7 +233,7 @@ def release():
         if _idle_timer:
             _idle_timer.cancel()
             _idle_timer = None
-        _qwen.stop()
+        _release_gpu()
         _mesmer.stop()
         _audit.stop()
 
@@ -231,15 +241,28 @@ def release():
 atexit.register(release)
 
 
-def _run(worker, **request):
+@contextmanager
+def _session(worker):
     global _last_use
     with _lock:
         try:
-            return worker.request(**request)
+            if worker in (_breeze, fish, _qwen):
+                _release_gpu(keep=worker)
+            yield
         finally:
             _last_use = monotonic()
             if _idle_timer is None:
                 _schedule_release(_IDLE_SECONDS)
+
+
+def _run(worker, **request):
+    with _session(worker):
+        return worker.request(**request)
+
+
+def _fish(text, output, **kwargs):
+    with _session(fish):
+        fish.synthesize(text, output, **kwargs)
 
 
 def _write(output: Path, worker: _Worker, **request):
@@ -289,6 +312,18 @@ def audit(text: str, wav: Path) -> str:
     return _word_check(text, _run(_audit, path=str(Path(wav).resolve())))
 
 
+def reference_engines() -> list[str]:
+    """Installed engines that accept a user-provided sample, even without stock voices."""
+    available = []
+    if narrators.breeze_ready():
+        available.append("breeze")
+    if fish.ready():
+        available.append("fish")
+    if qwen_ready():
+        available.append("qwen")
+    return available
+
+
 def synthesize(
     voice_id: str,
     text: str,
@@ -302,6 +337,41 @@ def synthesize(
     ipa: dict[str, str] | None = None,
 ) -> None:
     engine, _, key = voice_id.partition(":")
+    if engine in ("breeze", "fish"):
+        if not text.strip() or "\x00" in text:
+            raise ValueError("Enter text to speak without null characters.")
+        if engine == "breeze" and language.lower() not in (
+            "english",
+            "en",
+            "chinese",
+            "mandarin",
+            "zh",
+            "auto",
+        ):
+            raise ValueError("Breeze reads English and Mandarin. Choose another voice for this book.")
+        if reference is not None:
+            if not transcript.strip() or "\x00" in transcript:
+                raise ValueError("Breeze and Fish Audio need an exact transcript of the sample.")
+            if engine not in reference_engines():
+                raise ValueError("Install this voice engine with Setup narrators.cmd.")
+            ref, prompt = reference, transcript
+        elif key.startswith("library:"):
+            raise ValueError("Choose a saved sample from the voice library.")
+        else:
+            ref, prompt = narrators.reference(engine, key)
+        if engine == "fish":
+            _fish(text, output, seed=seed, instruct=instruct, reference=ref, transcript=prompt)
+        else:
+            _write(
+                output,
+                _breeze,
+                text=text,
+                seed=seed,
+                instruct=instruct,
+                reference=str(ref),
+                transcript=prompt,
+            )
+        return
     if reference is None and engine == "mesmer" and key in MESMER:
         if not _mesmer_ready(key):
             raise RuntimeError("Install Mesmer voices with tools/setup_voices.py --mesmer.")
@@ -341,9 +411,19 @@ def design(
     *,
     seed: int = 42,
     language: str = "English",
+    engine: str = "qwen",
 ) -> None:
     if not description.strip():
         raise ValueError("Describe the voice before creating an audition.")
+    if engine == "breeze":
+        if not narrators.breeze_ready():
+            raise RuntimeError("Install Breeze with Setup narrators.cmd.")
+        if not text.strip() or "\x00" in text or "\x00" in description:
+            raise ValueError("Enter a voice description and script without null characters.")
+        _write(output, _breeze, text=text, instruct=description, seed=seed)
+        return
+    if engine != "qwen":
+        raise ValueError("Choose Breeze or Qwen for voice design.")
     if not qwen_ready("voicedesign"):
         raise RuntimeError("Install Qwen VoiceDesign with tools/setup_voices.py --qwen.")
     _write(

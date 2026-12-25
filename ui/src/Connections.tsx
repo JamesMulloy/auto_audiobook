@@ -15,7 +15,7 @@ import {
   ChevronRight,
   Cable,
 } from "lucide-react"
-import { useApp, api, Modal, Field, type Connection, Empty, OpenFolder } from "./core"
+import { useApp, api, Modal, Field, type Connection, Empty, OpenFolder, localVoiceCount } from "./core"
 
 type Kind = Connection["kind"]
 type Preset = {
@@ -201,8 +201,7 @@ export function Connections() {
                 <p>
                   {k === "analysis"
                     ? "Automatic first pass on import · No account required"
-                    : setup.voices.filter((v) => ["qwen", "mesmer"].includes(v.engine) && v.available)
-                        .length + " installed · Manage in Voice library"}
+                    : localVoiceCount(setup.voices) + " installed · Manage in Voice library"}
                 </p>
               </div>
               <span className="pill">Local</span>

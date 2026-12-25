@@ -1113,6 +1113,37 @@ input.compact {
 .voicecard .link {
   margin-top: 12px;
 }
+.audition-take {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-self: stretch;
+  padding: 16px 18px;
+  overflow-wrap: anywhere;
+}
+.audition-take + .audition-take {
+  margin-top: 0;
+}
+dialog[open] > .audition-level {
+  display: block;
+  margin-top: 10px;
+}
+.audition-take p {
+  flex: 1;
+  margin-top: -9px;
+}
+.audition-take input[type="range"] {
+  display: block;
+  margin-top: 6px;
+}
+.audition-take.favorite {
+  border-color: #659d89;
+  background: #f0f7f3;
+}
+.audition-take.favorite button.full {
+  color: var(--green);
+  border-color: #659d89;
+}
 .connection .tile {
   height: 42px;
   width: 42px;
@@ -1473,10 +1504,22 @@ dialog .toast {
     flex: 1 0 100%;
   }
   .voices-grid,
-  .welcome,
-  .setup-cards,
   .export-grid {
     grid-template-columns: 1fr;
+  }
+  .welcome,
+  .setup-cards {
+    gap: 14px;
+  }
+  .sampleText {
+    padding: 20px;
+  }
+  .sampleText p {
+    font-size: 14px;
+  }
+  .setup-cards > button {
+    gap: 11px;
+    padding: 14px;
   }
   .sample,
   .dropbox {
@@ -1525,5 +1568,244 @@ dialog .toast {
     transition: none !important;
     animation: none !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* A book opens here, with the script and production tools one click away. */
+.content.overview {
+  max-width: 1010px;
+  padding-top: clamp(25px, 6vh, 70px);
+}
+.bookHome {
+  margin: 0 auto;
+  max-width: 840px;
+}
+.heroBook {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  margin: 0 5px 29px;
+}
+.heroBook .cover {
+  width: 104px;
+  height: 145px;
+  border-radius: 3px 9px 9px 3px;
+  box-shadow:
+    0 7px 12px #18332f1c,
+    0 2px 3px #18332f17;
+}
+.heroBook .bookname {
+  font-size: 14px;
+  line-height: 1.1;
+}
+.heroBook h1 {
+  font-size: clamp(31px, 3.6vw, 49px);
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.heroBook p {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.bookFacts {
+  margin-top: 9px;
+  font-size: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  color: var(--muted);
+  gap: 10px;
+}
+.bookFacts .link {
+  padding: 0;
+}
+.bookFacts svg {
+  width: 15px;
+  height: 15px;
+  margin-right: -5px;
+}
+.studioControls {
+  overflow: hidden;
+}
+.studioControls h2 {
+  font-size: 26px;
+}
+.voiceRow,
+.saveRow {
+  display: grid;
+  gap: 18px;
+  padding: 26px 30px;
+}
+.saveRow {
+  border-top: 1px solid var(--line);
+  background: #fbfcfa;
+  gap: 13px;
+}
+.quickChoices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(265px, 0.85fr);
+  gap: 22px;
+}
+.narratorSelect,
+.styleSelect {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.narratorSelect:only-child {
+  grid-column: span 2;
+}
+.quickChoices select {
+  font-size: 15px;
+  font-weight: 500;
+  min-height: 45px;
+  text-overflow: ellipsis;
+}
+.quickChoices .tabs svg {
+  width: 16px;
+}
+.quickChoices .primary {
+  font-size: 16px;
+}
+.bookHome .samplePlay {
+  padding: 11px 21px;
+  color: var(--green);
+  background: var(--pale);
+  border-color: #c7e1d2;
+}
+.bookHome .samplePlay:hover:not(:disabled) {
+  background: #d7eade;
+}
+.bookHome .bookReview {
+  margin-top: 18px;
+  min-height: 33px;
+  padding: 6px 3px;
+  color: #865222;
+  background: none;
+  border: 0;
+}
+.bookHome .bookFile {
+  margin-top: 18px;
+  padding: 16px 20px;
+  gap: 13px;
+  background: var(--pale);
+  border-radius: 12px;
+}
+.bookFile p {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.bookFile > svg {
+  color: var(--green);
+}
+.archiveLink {
+  margin-top: 18px;
+}
+.importOptions summary {
+  font-size: 14px;
+  color: var(--green);
+}
+.importOptions .stack {
+  margin-top: 16px;
+}
+@media (max-width: 1000px) {
+  .voiceRow,
+  .saveRow {
+    padding: 21px;
+  }
+  .quickChoices {
+    gap: 14px;
+  }
+  .studioControls h2 {
+    font-size: 24px;
+  }
+  .heroBook {
+    gap: 21px;
+  }
+}
+@media (max-height: 760px) {
+  dialog:has(.audition-take) {
+    padding-block: 18px;
+    max-height: 96vh;
+  }
+  dialog:has(.audition-take) .modal-title {
+    margin-bottom: 12px;
+  }
+  dialog:has(.audition-take) > .actions {
+    margin-top: 11px;
+    padding-top: 11px;
+  }
+  .audition-take {
+    padding: 13px;
+    gap: 9px;
+  }
+  .content.overview,
+  .content.library {
+    padding-block: 23px;
+  }
+  .libraryPage header {
+    margin-bottom: 18px;
+  }
+  .libraryPage h1 {
+    font-size: 35px;
+  }
+  .dropbox,
+  .sample {
+    min-height: 295px;
+  }
+  .dropbox {
+    padding: 16px;
+  }
+  .dropbox p,
+  .dropbox .link {
+    margin: 6px 0 10px;
+  }
+  .upload-icon {
+    width: 43px;
+    height: 43px;
+    margin-bottom: 12px;
+  }
+  .upload-icon svg {
+    width: 23px;
+    height: 23px;
+  }
+  .libraryPage .subhead {
+    margin: 16px 0 10px;
+  }
+  .setup-cards > button {
+    padding-block: 14px;
+  }
+  .heroBook .cover {
+    width: 81px;
+    height: 113px;
+  }
+  .heroBook {
+    margin-bottom: 20px;
+  }
+  .heroBook h1 {
+    font-size: 33px;
+  }
+  .heroBook .bookFacts {
+    margin-top: 3px;
+  }
+  .voiceRow,
+  .saveRow {
+    padding-block: 17px;
+    gap: 12px;
+  }
+  .bookHome .bookReview {
+    margin-top: 12px;
+  }
+  aside {
+    padding-block: 16px;
+    gap: 12px;
+  }
+  aside .nav {
+    min-height: 33px;
+    padding-block: 9px;
+  }
+  .aside-foot {
+    display: none;
   }
 }

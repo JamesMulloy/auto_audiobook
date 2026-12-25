@@ -1,6 +1,6 @@
 # Folio Audiobook Studio
 
-A Windows desktop app for making a full-cast audiobook from a manuscript. Import a book, listen to a few lines, change the voices you want, then export a chaptered M4B. The default path works offline after setup.
+A Windows desktop app for making audiobooks. Drop in a book, listen to a sample and save an M4B or MP3. Use one narrator or give each character a voice. The default setup works offline.
 
 ![Folio library with a drop zone and a two-chapter sample story](docs/library.png)
 
@@ -14,19 +14,30 @@ Folio targets 64-bit Windows 10 and 11 with Microsoft Edge WebView2. See the [se
 
 ### Optional local models
 
+- Run **Setup narrators.cmd** for Breeze TTS 2 and Fish Audio S2 Pro. Compare the same passage in both engines and save a favorite for new books. Allow about 13 GB. Read the [installation guide and noncommercial model terms](docs/narrators.md).
 - Run **Setup Qwen.cmd** to install the three Qwen3-TTS 1.7B models. This adds nine preset voices, voice design from a description, and reference voices. The installer compiles a Vulkan runtime and downloads about 6.5 GB of model weights. Check the [build requirements](docs/voices.md) first.
 - Run **Setup speech checks.cmd** to add offline English transcript checks with Whisper. Restart Folio to detect the checker.
 - For language model analysis, start Ollama with a downloaded model, or set up a different connection. The built-in parser always makes the initial script.
 
-## Make a book
+## Make your first audiobook
 
-1. **Library** accepts EPUB, PDF, DOCX, TXT, Markdown and pasted text. Use the same series name on import to reuse returning characters’ voices. Scanned PDF pages use local OCR. Check the [import notes](docs/import.md) for unusual documents.
+1. Drop an EPUB, PDF, Word document, Markdown or text file onto **Library**. You can also select **Paste text**. Choose **Create book**.
+2. On **Overview**, choose **One voice** or **Full cast** and press **Play sample**. Use **Compare voices** if you want to hear two narrators without seeing their names.
+3. Choose a format and press **Make audiobook**. When it's ready, select **Open folder**. If you stop partway through, repeat this step to resume.
+
+![Book overview with narrator, dialogue, sample playback and file options](docs/overview.png)
+
+To choose a narrator before importing a book, start with **Compare voices** in the library. Pick **A** or **B**, then **Use for new books**. This saves a local voice. Returning characters in a series keep their earlier assignments. **Voice library → Reset narrator** clears your preference.
+
+## Fine-tune the recording
+
+1. Under **Book details and reading style**, use the same series name on import to reuse returning characters’ voices. Folio keeps short passages of prose together for smoother delivery. Turn this off to edit each sentence separately. Scanned PDF pages use local OCR. Check the [import notes](docs/import.md) for unusual documents.
 2. **Script** shows the speaking parts and narration. Use **Play sample** for the first six lines. **Review** finds uncertain lines throughout the book. Select a line to read its context, set the speaker, adjust pauses, split at the cursor, or mark a passage as silence. The chapter menu shows the original extracted text.
 3. **Analyze** optionally asks a language model to refine the script. Start with the current chapter or flagged lines. The model returns speaker and delivery notes. It cannot replace the manuscript text. Completed batches, manual edits and locked takes are preserved.
 4. **Voice cast** lets you listen to individual characters, merge aliases, or use **Recast all** with any configured voice collection. **Voice library** auditions voices with your own sample text. Only use books and recordings you have permission to process.
 5. **Pronunciations** saves phonetic spellings and optional IPA. Mesmer approximates IPA. Other engines use the spelling. Apply an entry to one line, character, book, series or the whole library. Captions keep the printed text.
 6. **Record chapter** plays the result. Lock good takes before recasting. **Retake** requests new audio for one line. An engine may still return the same sound. Stop a job and repeat the same action to resume from saved work.
-7. **Make audiobook** records any missing lines and exports a new folder. Choose **Change** to select where it goes. With English speech checks enabled, suspected differences pause export. Select **Check script**, listen, approve or retake, then export again. Speaker guesses, OCR and transcription can all make mistakes.
+7. **Export** offers additional formats, an individual chapter, the destination folder and speech checks. With English checks enabled, suspected differences pause export. Select **Check script**, listen, approve or retake, then export again. Speaker guesses, OCR and transcription can all make mistakes.
 
 ![Folio script with individual speakers and playback controls](docs/script.png)
 
@@ -61,4 +72,4 @@ Set-Location ..
 .venv\Scripts\python.exe tools\test_desktop.py
 ~~~
 
-Set `$env:TEST_QWEN = '1'` before pytest to exercise the optional GPU models. Playwright uses installed Edge by default. The desktop smoke test runs a hidden window and a temporary library. Close other Folio windows before running it. The tests do not call paid services.
+Set `$env:TEST_QWEN = '1'` for the optional Qwen tests or `$env:TEST_NARRATORS = '1'` to record and check speech with both Breeze and Fish after installing them together. Playwright uses installed Edge by default. The desktop smoke test runs a hidden window and a temporary library. Close other Folio windows before running it. The tests do not call paid services.

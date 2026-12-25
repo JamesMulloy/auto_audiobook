@@ -23,6 +23,16 @@ def smoke():
                 raise AssertionError("The library did not load")
             window.evaluate_js("document.querySelector('.sample button').click()")
             for _ in range(100):
+                if window.evaluate_js("document.querySelector('.bookHome') !== null"):
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("The overview did not open")
+            window.evaluate_js(
+                "Array.from(document.querySelectorAll('aside button'))"
+                ".find(b=>b.textContent.trim()==='Script').click()"
+            )
+            for _ in range(100):
                 if window.evaluate_js("document.querySelectorAll('.line').length") == 12:
                     break
                 time.sleep(0.1)

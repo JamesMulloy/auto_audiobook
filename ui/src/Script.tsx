@@ -24,6 +24,7 @@ import {
 import {
   useBook,
   useApp,
+  useChapterPlayer,
   useLoad,
   api,
   n,
@@ -111,25 +112,7 @@ export function Script() {
     if (l.audio) play([l])
     else await run({ book: book.id, kind: "record", line: l.id, actor: l.speaker, text: l.text })
   }
-  async function record(sample = false) {
-    const limit = sample ? 6 : 0
-    if (chapter.ready !== chapter.total) {
-      const job = await run({ kind: "record", book: book.id, chapter: chapter.id, limit }, { noPlay: true })
-      if (!job) return
-    }
-    const clips: Line[] = []
-    do {
-      const page = await api<Lines>(
-        "books/" +
-          book.id +
-          "/lines" +
-          qs({ chapter: chapter.id, limit: limit || 250, offset: clips.length }),
-      )
-      clips.push(...page.items)
-      if (limit || clips.length >= page.total || page.items.length === 0) break
-    } while (true)
-    play(clips, chapter.title)
-  }
+  const record = useChapterPlayer()
   return (
     <>
       <header>
@@ -218,11 +201,11 @@ export function Script() {
         </div>
         {!wide && (
           <div className="row">
-            <button disabled={busy} className="ghost" onClick={() => record(true).catch(error)}>
+            <button disabled={busy} className="ghost" onClick={() => record(chapter, 6).catch(error)}>
               <Play />
               Play sample
             </button>
-            <button disabled={busy} onClick={() => record().catch(error)}>
+            <button disabled={busy} onClick={() => record(chapter).catch(error)}>
               {chapter.ready === chapter.total ? (
                 <>
                   <Play />
@@ -526,7 +509,7 @@ function EditLine({ line: l, close }: { line: Line; close: () => void }) {
           <div className="well stack">
             {context.map((row) => (
               <p key={row.idx} className={row.idx === l.idx ? "here" : ""}>
-                <strong>{row.speaker}</strong> ? {row.text}
+                <strong>{row.speaker}</strong> · {row.text}
               </p>
             ))}
           </div>

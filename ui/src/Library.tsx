@@ -7,7 +7,6 @@ import {
   PencilLine,
   Archive,
   ArchiveRestore,
-  Cable,
   Mic2,
   Headphones,
   CheckCircle2,
@@ -18,6 +17,7 @@ import {
   useApp,
   useLoad,
   media,
+  localVoiceCount,
   type ShelfBook,
   type Summary,
   Modal,
@@ -29,6 +29,7 @@ import {
   n,
 } from "./core"
 import Coast from "./Coast"
+import { BlindAudition } from "./Audition"
 
 const profiles: Record<string, string> = {
   fiction: "Fiction",
@@ -60,7 +61,13 @@ export function Cover({ book }: { book: Summary }) {
   )
 }
 export function Library() {
-  const { revision, open, upload, navigate, setup, busy, error } = useApp()
+  const { revision, open, upload, navigate, setup, busy, error, stop } = useApp()
+  const [audition, compare] = useState(false)
+  const canCompare = setup.voices.filter((v) => v.available).length >= 2
+  function auditionVoices() {
+    stop()
+    compare(true)
+  }
   const [archived, setArchive] = useState(false),
     [add, setAdd] = useState(false),
     [file, setFile] = useState<File>(),
@@ -77,7 +84,7 @@ export function Library() {
     form.set("demo", "true")
     upload(form)
   }
-  const local = setup.voices.filter((v) => ["mesmer", "qwen"].includes(v.engine) && v.available).length
+  const local = localVoiceCount(setup.voices)
   const shown = shelf?.filter((b) =>
     (b.title + " " + b.author + " " + b.series).toLowerCase().includes(query.toLowerCase()),
   )
@@ -113,16 +120,24 @@ export function Library() {
           <h1>{archived ? "Archived books" : "Library"}</h1>
         </div>
         <div className="row">
-          <button
-            className="ghost"
-            onClick={() => {
-              setArchive(!archived)
-              setQuery("")
-            }}
-          >
-            {archived ? <BookOpen /> : <Archive />}
-            {archived ? "Library" : "Archive"}
-          </button>
+          {!!shelf?.length && !archived && canCompare && (
+            <button disabled={busy} onClick={auditionVoices}>
+              <Headphones />
+              Compare voices
+            </button>
+          )}
+          {(archived || !!shelf?.length) && (
+            <button
+              className="ghost"
+              onClick={() => {
+                setArchive(!archived)
+                setQuery("")
+              }}
+            >
+              {archived ? <BookOpen /> : <Archive />}
+              {archived ? "Library" : "Archive"}
+            </button>
+          )}
           {!archived && (
             <button className="primary" disabled={busy} onClick={() => show()}>
               <Plus />
@@ -183,8 +198,8 @@ export function Library() {
               <div className="upload-icon">
                 <FileUp />
               </div>
-              <h2>Bring a book to life</h2>
-              <p>Drop a manuscript here. Folio finds chapters and gives each speaker a voice.</p>
+              <h2>Add a book</h2>
+              <p>Drop your book here. Folio finds the chapters and assigns voices automatically.</p>
               <button className="primary" disabled={busy} onClick={() => pick.current?.click()}>
                 Choose a file
               </button>
@@ -210,8 +225,16 @@ export function Library() {
               </div>
             </div>
           </div>
-          <h3 className="subhead">Your studio</h3>
+          <h3 className="subhead">Find a narrator</h3>
           <div className="setup-cards">
+            <button disabled={busy || !canCompare} onClick={auditionVoices}>
+              <Headphones />
+              <div className="grow">
+                <strong>Compare voices</strong>
+                <p>Hear the same paragraph twice and pick a favorite.</p>
+              </div>
+              <ArrowRight />
+            </button>
             <button onClick={() => navigate("Voices")}>
               <Mic2 />
               <div className="grow">
@@ -220,18 +243,14 @@ export function Library() {
               </div>
               <ArrowRight />
             </button>
-            <button onClick={() => navigate("Connections")}>
-              <Cable />
-              <div className="grow">
-                <strong>Connect a model</strong>
-                <p>Use a subscription, API key or local server.</p>
-              </div>
-              <ArrowRight />
-            </button>
           </div>
+          <button className="link archiveLink" onClick={() => setArchive(true)}>
+            Archived books
+          </button>
         </>
       )}
       {add && <NewBook initial={file} close={() => setAdd(false)} />}
+      {audition && <BlindAudition close={() => compare(false)} />}
     </div>
   )
 }
@@ -240,13 +259,21 @@ function NewBook({ initial, close }: { initial?: File; close: () => void }) {
   const [file, setFile] = useState(initial),
     [mode, setMode] = useState(initial ? "file" : "paste")
   return (
-    <Modal title="New book" subtitle="Import and initial casting run on this computer." close={close}>
+    <Modal
+      title="New book"
+      subtitle="Your book stays on this PC unless you choose an online service."
+      close={close}
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault()
           const f = new FormData(e.currentTarget)
           if (mode === "file" && file) f.set("file", file)
           if (mode === "paste") {
+            if (!String(f.get("title")).trim()) {
+              const words = String(f.get("text")).trim().split(/\s+/, 7).join(" ")
+              f.set("title", words.slice(0, 70) || "Pasted text")
+            }
             f.set("file", new Blob([String(f.get("text"))], { type: "text/plain" }), "Pasted text.txt")
             f.delete("text")
           }
@@ -299,27 +326,35 @@ function NewBook({ initial, close }: { initial?: File; close: () => void }) {
         <Field label="Title">
           <input
             name="title"
-            placeholder={mode === "file" ? "Use the book’s title" : "Name this book"}
-            required={mode === "paste"}
+            placeholder={mode === "file" ? "Use the book’s title" : "Use the first few words"}
           />
         </Field>
-        <div className="two">
-          <Field label="Author">
-            <input name="author" placeholder="Optional" />
-          </Field>
-          <Field label="Series" hint="Reuse the cast across books.">
-            <input name="series" placeholder="Optional" />
-          </Field>
-        </div>
-        <Field label="Reading style">
-          <select name="profile">
-            {Object.entries(profiles).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <details className="importOptions">
+          <summary>Book details and reading style</summary>
+          <div className="stack">
+            <div className="two">
+              <Field label="Author">
+                <input name="author" placeholder="Optional" />
+              </Field>
+              <Field label="Series" hint="Reuse the cast across books.">
+                <input name="series" placeholder="Optional" />
+              </Field>
+            </div>
+            <Field label="Reading style">
+              <select name="profile">
+                {Object.entries(profiles).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <label className="check">
+              <input type="checkbox" name="paragraphs" value="true" defaultChecked />
+              Read short paragraphs in one take for smoother narration
+            </label>
+          </div>
+        </details>
         <div className="actions">
           <button type="button" onClick={close}>
             Cancel

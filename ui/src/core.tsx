@@ -39,7 +39,7 @@ export const duration = (t: number) => {
 }
 export const n = (value: number) => value.toLocaleString("en-US")
 export type Page =
-  "Library" | "Script" | "Voice cast" | "Pronunciations" | "Export" | "Voices" | "Connections"
+  "Library" | "Overview" | "Script" | "Voice cast" | "Pronunciations" | "Export" | "Voices" | "Connections"
 export type Connection = {
   id: string
   name: string
@@ -67,12 +67,18 @@ export type Voice = {
   available: boolean
   audio?: string
 }
+export const localVoiceCount = (voices: Voice[]) =>
+  voices.filter((v) => v.available && !v.id.startsWith("external:")).length
+
 export type Setup = {
+  preferred_narrator?: string
   voices: Voice[]
   connections: Connection[]
   folder: string
   design: boolean
+  design_engines?: string[]
   clone: boolean
+  reference_engines?: string[]
   audit: boolean
   output: string
   desktop: boolean
@@ -110,6 +116,7 @@ export type Summary = {
 }
 export type ShelfBook = Summary & Stats & { chapters: number }
 export type Book = Summary & {
+  solo: boolean
   actors: Actor[]
   chapters: Chapter[]
   warnings: string[]
@@ -149,6 +156,7 @@ export type Job = {
   total: number
   done: number
   audio?: string
+  loudness?: number | null
   voice?: string
   export?: string
   seconds: number
@@ -203,6 +211,36 @@ export const useApp = () => useContext(Context)
 export function useBook() {
   return useApp().book!
 }
+
+export function suggestSpeechCheck(book: Book) {
+  return book.actors.some(
+    (a) => (book.solo ? a.name === "Narrator" : a.n > 0) && /^(qwen|breeze|fish|library):/.test(a.voice),
+  )
+}
+
+export function useChapterPlayer() {
+  const { run, play } = useApp()
+  const book = useBook()
+  return async (chapter: Chapter, limit = 0) => {
+    if (chapter.ready !== chapter.total) {
+      const job = await run({ kind: "record", book: book.id, chapter: chapter.id, limit }, { noPlay: true })
+      if (!job) return
+    }
+    const clips: Line[] = []
+    do {
+      const page = await api<Lines>(
+        "books/" +
+          book.id +
+          "/lines" +
+          qs({ chapter: chapter.id, limit: limit || 250, offset: clips.length }),
+      )
+      clips.push(...page.items)
+      if (limit || clips.length >= page.total || page.items.length === 0) break
+    } while (true)
+    play(clips, chapter.title)
+  }
+}
+
 export function stats(chapters: Chapter[]): Stats {
   return chapters.reduce(
     (t, c) => ({
@@ -304,15 +342,26 @@ export function Avatar({ name }: { name: string }) {
     </span>
   )
 }
-export function VoiceSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+export function VoiceSelect({
+  value,
+  onChange,
+  label = "Voice",
+  availableOnly = false,
+}: {
+  value: string
+  onChange: (v: string) => void
+  label?: string
+  availableOnly?: boolean
+}) {
   const { setup } = useApp()
-  const groups = [...new Set(setup.voices.map((v) => v.engine))]
+  const voices = availableOnly ? setup.voices.filter((v) => v.available) : setup.voices
+  const groups = [...new Set(voices.map((v) => v.engine))]
   return (
-    <select aria-label="Voice" value={value} onChange={(e) => onChange(e.target.value)}>
-      {!setup.voices.some((v) => v.id === value) && <option value={value}>Choose another voice</option>}
+    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
+      {!voices.some((v) => v.id === value) && <option value={value}>Choose another voice</option>}
       {groups.map((g) => (
         <optgroup key={g} label={engine(g)}>
-          {setup.voices
+          {voices
             .filter((v) => v.engine === g)
             .map((v) => (
               <option value={v.id} key={v.id} disabled={!v.available}>
@@ -326,7 +375,15 @@ export function VoiceSelect({ value, onChange }: { value: string; onChange: (v: 
   )
 }
 export const engine = (g: string) =>
-  (({ mesmer: "Mesmer", qwen: "Qwen3-TTS", library: "My voices" }) as Record<string, string>)[g] || g
+  (
+    ({
+      mesmer: "Mesmer",
+      qwen: "Qwen3-TTS",
+      breeze: "Breeze TTS 2",
+      fish: "Fish Audio S2 Pro",
+      library: "My voices",
+    }) as Record<string, string>
+  )[g] || g
 export function Preview({
   voice,
   text = "The rain had stopped, and the streets were bright with morning light.",

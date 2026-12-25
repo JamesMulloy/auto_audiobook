@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { FileAudio, Flag, FolderOpen, Settings2, ArrowRight, CheckCircle2, Clock3 } from "lucide-react"
-import { api, useBook, useApp, stats, n, duration, Progress, OpenFolder } from "./core"
+import { api, useBook, useApp, stats, n, duration, Progress, OpenFolder, suggestSpeechCheck } from "./core"
 import { BookSettings, Cover } from "./Library"
 const formats = [
   ["m4b", "M4B", "Audiobook with chapters & cover"],
@@ -23,9 +23,7 @@ export function Finish() {
     [chosen, choose] = useState<string[]>(saved.formats || ["m4b"]),
     [details, show] = useState(false)
   const audit = setup.audit && book.language.toLowerCase() === "english"
-  const [checking, check] = useState<boolean>(
-    saved.check_speech ?? book.actors.some((a) => a.n && /^(qwen|library):/.test(a.voice)),
-  )
+  const [checking, check] = useState<boolean>(saved.check_speech ?? suggestSpeechCheck(book))
   function review() {
     sessionStorage.setItem("review." + book.id, "1")
     navigate("Script")
@@ -57,6 +55,7 @@ export function Finish() {
               <div className="grow">
                 <h3>{book.title}</h3>
                 <p>{book.author}</p>
+                {book.solo && <small>One voice · Narrator reads every part</small>}
               </div>
               <button className="icon ghost" aria-label="Book details" onClick={() => show(true)}>
                 <Settings2 />

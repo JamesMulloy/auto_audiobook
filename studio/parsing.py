@@ -130,6 +130,7 @@ def lines(text: str, *, numbered: bool = False) -> Iterable[Block]:
 
 
 def _split_long(sentence: str) -> Iterable[str]:
+    sentence = sentence.strip()
     start = 0
     while len(sentence) - start > MAX_SEGMENT:
         window = sentence[start : start + MAX_SEGMENT]
@@ -144,14 +145,30 @@ def _split_long(sentence: str) -> Iterable[str]:
         yield chunk
 
 
-def _sentences(text: str) -> Iterable[str]:
+def _sentences(text: str, *, group=False) -> Iterable[str]:
+    """When reading prose, keep adjacent sentences in the same bounded take."""
     start = 0
+    previous = 0
     for match in _END.finditer(text):
         stop = match.end()
         if match.group() == "." and _ABBREV.search(text[max(start, stop - 12) : stop]):
             continue
+        if group:
+            if stop - start > MAX_SEGMENT and previous > start:
+                yield from _split_long(text[start:previous])
+                start = previous
+                while start < stop and text[start].isspace():
+                    start += 1
+            previous = stop
+            if stop - start <= MAX_SEGMENT:
+                continue
         yield from _split_long(text[start:stop])
         start = stop
+        while start < len(text) and text[start].isspace():
+            start += 1
+    if group and len(text) - start > MAX_SEGMENT and previous > start:
+        yield from _split_long(text[start:previous])
+        start = previous
     yield from _split_long(text[start:])
 
 
@@ -223,9 +240,10 @@ _ISSUES = {
 
 
 class _Scene:
-    def __init__(self, profile: str, number: int):
+    def __init__(self, profile: str, number: int, paragraphs: bool = False):
         self.profile = profile
         self.number = number
+        self.paragraphs = paragraphs
         self.recent: list[str] = []
         self.open_quote = ""
         self.continuation: list[dict] = []
@@ -322,7 +340,7 @@ class _Scene:
         if kind in ("heading", "poetry"):
             chunks = _split_long(text)
         else:
-            chunks = _sentences(text)
+            chunks = _sentences(text, group=self.paragraphs and kind == "narration" and not issue)
         for piece in chunks:
             yield self._segment(piece, kind, name, "", issue, 0.99, 240)
 
@@ -373,12 +391,13 @@ def make_book(
     profile="fiction",
     cover=None,
     warnings=None,
+    paragraphs=False,
 ) -> dict:
     chapters = []
     source, segments = [], []
     body_started = False
     chapter_title = ""
-    scene = _Scene(profile, 1)
+    scene = _Scene(profile, 1, paragraphs)
     total = count = 0
 
     def finish():
@@ -401,7 +420,7 @@ def make_book(
             if segments and (block.chapter or body_started):
                 finish()
                 source, segments = [], []
-                scene = _Scene(profile, 1)
+                scene = _Scene(profile, 1, paragraphs)
                 body_started = False
             if segments and is_heading(chapter_title) and not is_heading(text):
                 chapter_title = f"{chapter_title} — {text}"[:200]
@@ -428,7 +447,7 @@ def make_book(
                 raise ValueError("Too many script lines. Please import one volume at a time.")
             segments.append(segment)
         if divider:
-            scene = _Scene(profile, scene.number + 1)
+            scene = _Scene(profile, scene.number + 1, paragraphs)
         pause = 850 if block.kind == "heading" else 380
         segments[-1]["pause"] = max(segments[-1]["pause"], pause)
     finish()

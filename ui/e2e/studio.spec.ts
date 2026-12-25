@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { mkdtemp, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
 let server: ChildProcess, base: string, home: string
-test.beforeAll(async () => {
+test.beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "folio-e2e-"))
   server = spawn("../.venv/Scripts/python.exe", ["../folio.py", "--test-server"], {
     env: { ...process.env, AUTOBOOK_HOME: home },
@@ -15,7 +15,7 @@ test.beforeAll(async () => {
   const lines = createInterface({ input: server.stdout! })
   base = (await once(lines, "line"))[0]
 })
-test.afterAll(async () => {
+test.afterEach(async () => {
   if (server && !server.killed) {
     server.kill()
     await once(server, "exit")
@@ -41,6 +41,9 @@ test("a local audiobook from the sample", async ({ page }, info) => {
   await shot("library")
   await btn("Try the sample").click()
   await expect(page.getByRole("heading", { name: "The Lightkeeper’s Map" })).toBeVisible()
+  await expect(btn("Make audiobook")).toBeVisible()
+  await shot("overview")
+  await btn("Script").click()
   await expect(page.locator(".line")).toHaveCount(12)
   await shot("script")
   await btn("Play sample").click()
@@ -116,4 +119,184 @@ test("a local audiobook from the sample", async ({ page }, info) => {
   await shot("smaller")
   expect(errors).toEqual(["400 /api/connections"])
   expect((await stat(join(home, "library.sqlite3"))).size).toBeGreaterThan(100)
+})
+
+test("blind audition keeps voices hidden, reuses recordings and lets the listener try a narrator", async ({
+  page,
+}, info) => {
+  const btn = (name: string) => page.getByRole("button", { name, exact: true })
+  const passage = "The tide had turned. A single paper boat bobbed in the water below."
+  const requests: { voice: string; text: string }[] = []
+  page.on("request", (req) => {
+    if (req.url().endsWith("/api/run")) requests.push(req.postDataJSON())
+  })
+  await page.goto(base)
+  await btn("Try the sample").click()
+  await expect(btn("Overview")).toBeVisible()
+  await btn("Voice library").click()
+  await btn("Blind audition").click()
+  const dialog = page.getByRole("dialog", { name: "Blind audition" })
+  await dialog.getByLabel("Voice 1").selectOption("mesmer:hugh")
+  await dialog.getByLabel("Voice 2").selectOption("mesmer:hugh")
+  await expect(btn("Prepare audition")).toBeDisabled()
+  await dialog.getByLabel("Voice 2").selectOption("mesmer:bryony")
+  await dialog.locator("textarea").fill(passage)
+  await btn("Prepare audition").click()
+  await expect(btn("Play A")).toBeVisible({ timeout: 20000 })
+  await expect(dialog).not.toContainText(/Hugh|Bryony|Mesmer/)
+  await expect(dialog).toContainText("Playback volume matched")
+  const volumes = await dialog
+    .locator("audio")
+    .evaluateAll((elements: HTMLAudioElement[]) => elements.map((a) => a.volume))
+  expect(Math.max(...volumes)).toBe(1)
+  expect(Math.min(...volumes)).toBeGreaterThan(0)
+  expect(requests.map((r) => [r.voice, r.text])).toEqual([
+    ["mesmer:hugh", passage],
+    ["mesmer:bryony", passage],
+  ])
+  await btn("Play A").click()
+  await expect(btn("Pause A")).toBeVisible()
+  await btn("Play B").click()
+  await expect(btn("Play A")).toBeVisible()
+  await expect(btn("Pause B")).toBeVisible()
+  await page.screenshot({ path: info.outputPath("audition.png") })
+  await btn("Pause B").click()
+  await btn("Replay B").click()
+  await expect(btn("Pause B")).toBeVisible()
+  await btn("Play A then B").click()
+  await expect(btn("Pause A")).toBeVisible()
+  await dialog
+    .locator("audio")
+    .first()
+    .evaluate((a) => (a.currentTime = a.duration - 0.25))
+  await expect(btn("Pause B")).toBeVisible()
+  await btn("Stop playback").click()
+  await expect(btn("Play B")).toBeVisible()
+  await btn("Pick B").click()
+  await expect(dialog).toContainText("Hugh")
+  await expect(dialog).toContainText("Bryony")
+  await btn("Shuffle again").click()
+  await expect(dialog).not.toContainText(/Hugh|Bryony|Mesmer/)
+  await btn("Reveal voices").click()
+  await btn("Pick A").click()
+  const winner = await dialog.locator(".favorite p").innerText()
+  await btn("Try as narrator").click()
+  await expect(page.getByLabel("Voice", { exact: true })).toHaveValue(
+    winner.includes("Hugh") ? "mesmer:hugh" : "mesmer:bryony",
+  )
+  await btn("Cancel").click()
+  await btn("Voice cast").click()
+  await expect(page.locator(".cast-row").filter({ hasText: "Narrator" })).toContainText("Edwin")
+  expect(requests).toHaveLength(2)
+})
+
+test("blind audition defaults to Breeze and Fish and respects a declined provider", async ({ page }) => {
+  const btn = (name: string) => page.getByRole("button", { name, exact: true })
+  let attempts = 0
+  await page.route("**/api/run", (route) => {
+    attempts++
+    return route.abort()
+  })
+  await page.route("**/api/setup", async (route) => {
+    const response = await route.fetch()
+    const setup = await response.json()
+    setup.voices = [
+      { id: "mesmer:edwin", name: "Edwin", engine: "mesmer", available: true },
+      { id: "fish:hollis", name: "Hollis", engine: "fish", available: true },
+      { id: "breeze:reader", name: "Reader", engine: "breeze", available: true },
+      { id: "external:sample:test", name: "Test", engine: "Example", available: true },
+    ]
+    setup.connections.push({ id: "sample", kind: "speech", name: "Example" })
+    await route.fulfill({ response, json: setup })
+  })
+  await page.goto(base)
+  await expect(page.getByText("3 local voices ready")).toBeVisible()
+  await btn("Voice library").click()
+  await page.getByLabel("Audition text").fill("That night, somewhere across the valley, a dog barked.")
+  await btn("Blind audition").click()
+  const dialog = page.getByRole("dialog", { name: "Blind audition" })
+  await expect(dialog.getByLabel("Voice 1")).toHaveValue("breeze:reader")
+  await expect(dialog.getByLabel("Voice 2")).toHaveValue("fish:hollis")
+  await expect(dialog.locator("textarea")).toHaveValue(/across the valley/)
+  await dialog.getByLabel("Voice 1").selectOption("external:sample:test")
+  await btn("Prepare audition").click()
+  const confirmation = page.getByRole("dialog", { name: "Use this connection?" })
+  await expect(confirmation).toContainText("Your preview text will be sent.")
+  await confirmation.getByRole("button", { name: "Cancel" }).click()
+  await expect(btn("Prepare audition")).toBeEnabled()
+  expect(attempts).toBe(0)
+})
+
+test("book overview can make a book without visiting the editor", async ({ page }, info) => {
+  const btn = (name: string) => page.getByRole("button", { name, exact: true })
+  const errors: string[] = []
+  page.on("pageerror", (e) => errors.push(String(e)))
+  await page.setViewportSize({ width: 900, height: 640 })
+  await page.goto(base)
+  await expect(page.getByRole("button", { name: /Compare voices/ })).toBeInViewport({ ratio: 1 })
+  await expect(btn("Try the sample")).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath("start-small.png") })
+  await btn("Try the sample").click()
+  await expect(btn("Play sample")).toBeInViewport()
+  await expect(btn("Make audiobook")).toBeInViewport()
+  await page.screenshot({ path: info.outputPath("compact.png") })
+  await btn("One voice").click()
+  await expect(btn("One voice")).toHaveAttribute("aria-pressed", "true")
+  await btn("Voice cast").click()
+  await expect(page.getByText("One voice is on.")).toBeVisible()
+  await btn("Change on Overview").click()
+  await btn("Compare voices").click()
+  const dialog = page.getByRole("dialog", { name: "Blind audition" })
+  await expect(dialog.locator("textarea")).toHaveValue(/Greyhaven/)
+  await dialog.getByLabel("Voice 1").selectOption("mesmer:hugh")
+  await dialog.getByLabel("Voice 2").selectOption("mesmer:bryony")
+  await btn("Prepare audition").click()
+  await btn("Pick A").click({ timeout: 20000 })
+  await btn("Use as narrator").click()
+  const narrator = page.getByLabel("Narrator", { exact: true })
+  await expect(narrator).toHaveValue(/mesmer:(hugh|bryony)/)
+  await btn("Play sample").click()
+  await expect(btn("Pause")).toBeVisible({ timeout: 20000 })
+  await btn("Close player").click()
+  await btn("Full cast").click()
+  await btn("Cancel").click()
+  await expect(btn("One voice")).toHaveAttribute("aria-pressed", "true")
+  await btn("Full cast").click()
+  await btn("Change voices").click()
+  await expect(btn("Full cast")).toHaveAttribute("aria-pressed", "true")
+  await btn("Make audiobook").click()
+  await expect(page.locator(".bookFile")).toBeVisible({ timeout: 30000 })
+  await expect(page.locator(".bookFile").getByRole("button", { name: "Open folder" })).toBeVisible()
+  await page.screenshot({ path: info.outputPath("saved.png") })
+  expect(errors).toEqual([])
+})
+
+test("comparison from the library sets a local narrator for a newly pasted book", async ({ page }) => {
+  const btn = (name: string) => page.getByRole("button", { name, exact: true })
+  await page.goto(base)
+  await page.getByRole("button", { name: /Compare voices/ }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByLabel("Voice 1").selectOption("mesmer:hugh")
+  await dialog.getByLabel("Voice 2").selectOption("mesmer:bryony")
+  await dialog.locator("textarea").fill("Soon, the moon would rise.")
+  await btn("Prepare audition").click()
+  await btn("Pick A").click({ timeout: 20000 })
+  const winner = await dialog.locator(".favorite p").innerText()
+  await btn("Use for new books").click()
+  await expect(dialog).toHaveCount(0)
+  await btn("Paste text").click()
+  await page.getByLabel("Book text").fill("The gate was gone. The garden was gone, too.")
+  await btn("Create book").click()
+  await expect(page.getByLabel("Narrator", { exact: true })).toHaveValue(
+    winner.includes("Hugh") ? "mesmer:hugh" : "mesmer:bryony",
+  )
+  await btn("Script").click()
+  await expect(page.locator(".line")).toHaveCount(1)
+  await btn("Voice library").click()
+  await btn("Reset narrator").click()
+  await expect(page.getByText("New books use", { exact: false })).toHaveCount(0)
+  await btn("Overview").click()
+  await expect(page.getByLabel("Narrator", { exact: true })).toHaveValue(
+    winner.includes("Hugh") ? "mesmer:hugh" : "mesmer:bryony",
+  )
 })

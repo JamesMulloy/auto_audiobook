@@ -41,7 +41,7 @@ def client(backend):
         yield test
 
 
-def book():
+def book(series="The sea"):
     return db.save_book(
         {
             "title": "A trip to the coast",
@@ -57,7 +57,7 @@ def book():
                 }
             ],
         },
-        series="The sea",
+        series=series,
     )
 
 
@@ -277,3 +277,123 @@ def test_headings_preserve_display_text_and_add_a_spoken_stop(backend, monkeypat
     work.perform(backend.Action(kind="record", book=bid, line=line["id"]), job)
     assert inputs == [original + "."]
     assert lines(bid)[0]["text"] == original
+
+
+def test_solo_is_reversible_and_only_changes_affected_unlocked_takes(client):
+    bid = book()
+    url = "/api/books/" + bid
+    with db.db() as con:
+        con.execute("UPDATE lines SET audio='cast.wav', seconds=4, locked=(idx=3)")
+        con.execute("UPDATE lines SET speaker='Tess' WHERE idx=3")
+    initial = client.get(url).json()
+    assert initial["solo"] is False
+    assert client.post(url + "/solo", json={"solo": True}).is_success
+    assert client.get(url).json()["solo"] is True
+    assert client.get("/api/library").json()[0]["solo"] is True
+    assert [r["audio"] for r in lines(bid)] == ["cast.wav", "", "cast.wav"]
+    with db.db() as con:
+        con.execute("UPDATE lines SET audio='solo.wav', seconds=3 WHERE idx=2")
+    assert client.post(url + "/solo", json={"solo": True}).is_success
+    assert lines(bid)[1]["audio"] == "solo.wav"
+    assert client.post(url + "/solo", json={"solo": False}).is_success
+    restored = client.get(url).json()
+    assert restored["solo"] is False
+    assert restored["actors"] == initial["actors"]
+    assert [r["audio"] for r in lines(bid)] == ["cast.wav", "", "cast.wav"]
+    assert client.post("/api/books/missing/solo", json={"solo": True}).status_code == 400
+
+
+def test_solo_defaults_to_narrator_settings_but_keeps_character_pronunciations(client, monkeypatch):
+    bid = book()
+    narrator, tess = db.project(bid)["actors"]
+    editing.cast(
+        bid,
+        narrator["id"],
+        editing.Actor(name="Narrator", voice="fish:hollis", direction="Gently", rate=1.1),
+    )
+    editing.set_solo(bid, True)
+    with db.db() as con:
+        editing.save_word(
+            con, bid, editing.Word(word="tide", fallback="tied", scope="actor", actor="Tess")
+        )
+    line = lines(bid)[1]
+    editing.edit(line["id"], editing.LineEdit(speed=1.2, emotion="hopeful"))
+    takes = []
+
+    def record(voice, text, direction, language, speed, *args, **kwargs):
+        takes.append((voice, text, direction, speed))
+        return "test.wav", 3
+
+    monkeypatch.setattr(audio, "speak", record)
+    assert client.post("/api/run", json={"kind": "record", "book": bid}).is_success
+    wait(client)
+    assert [take[0] for take in takes] == ["fish:hollis"] * 3
+    assert takes[1][1:] == ("The promised tied has come.", "Gently, hopeful", 1.32)
+    assert client.post("/api/run", json={"kind": "export", "book": bid, "formats": ["json"]}).is_success
+    wait(client)
+    path = Path(db.project(bid)["exports"][0]["path"])
+    script = json.loads((path / "Script/Dialogue.json").read_text(encoding="utf-8"))
+    assert script["solo"] is True
+    assert script["characters"][1] == tess
+    assert script["chapters"][0]["segments"][1]["speaker"] == "Tess"
+
+
+def test_solo_edits_and_recasting_invalidate_only_active_voice_changes(backend):
+    bid = book()
+    narrator, tess = db.project(bid)["actors"]
+    editing.set_solo(bid, True)
+    with db.db() as con:
+        con.execute("UPDATE lines SET audio='old.wav', seconds=3, locked=(idx=1)")
+    editing.cast(bid, tess["id"], editing.Actor(name="Tess", voice="mesmer:hugh"))
+    assert [r["audio"] for r in lines(bid)] == ["old.wav"] * 3
+    editing.cast(bid, narrator["id"], editing.Actor(name="Narrator", voice="mesmer:wren"))
+    assert [r["audio"] for r in lines(bid)] == ["old.wav", "", ""]
+    with db.db() as con:
+        con.execute("UPDATE lines SET audio='new.wav' WHERE locked=0")
+    editing.recast(bid, ["mesmer:hugh", "mesmer:wren"], False)
+    assert db.project(bid)["solo"] is False
+    assert [r["audio"] for r in lines(bid)] == ["old.wav", "new.wav", ""]
+
+
+def test_solo_uses_narrator_for_provider_estimates_and_consent_even_without_narration(backend):
+    bid = book()
+    editing.recast(bid, ["external:reader:one", "external:actor:two"], False)
+    with db.db() as con:
+        con.execute("UPDATE lines SET speaker='Tess', locked=(idx=3)")
+        con.execute("UPDATE lines SET audio='locked.wav' WHERE locked=1")
+    (db.MEDIA / "locked.wav").touch()
+    data = backend.Action(kind="record", book=bid, confirmed=["actor"])
+    assert backend.usage(data)["ids"] == ["actor"]
+    editing.set_solo(bid, True)
+    a, b, _ = lines(bid)
+    assert backend.usage(data) == dict(ids=["reader"], lines=2, chars=len(a["text"]) + len(b["text"]))
+    retake = backend.Action(kind="retake", book=bid, line=b["id"])
+    assert backend.usage(retake)["ids"] == ["reader"]
+    with pytest.raises(ValueError, match="Confirm"):
+        work.perform(data, work.Job())
+    editing.set_solo(bid, False)
+    assert backend.usage(retake)["ids"] == ["actor"]
+
+
+def test_preferred_narrator_is_installed_local_only_and_respects_series(client, monkeypatch):
+    voices = [
+        dict(id="fish:hollis", available=True),
+        dict(id="breeze:hollis", available=False),
+    ]
+    monkeypatch.setattr(engines, "catalog", lambda: voices)
+    original = book()
+    url = "/api/preferred-narrator"
+    assert client.get("/api/setup").json()["preferred_narrator"] == ""
+    assert client.post(url, json={"voice": "fish:hollis"}).is_success
+    for invalid in ("external:reader:remote", "breeze:hollis", "fish:unknown"):
+        assert client.post(url, json={"voice": invalid}).status_code == 400
+    assert client.get("/api/setup").json()["preferred_narrator"] == "fish:hollis"
+    assert db.project(original)["actors"][0]["voice"] == "mesmer:edwin"
+    assert db.project(book())["actors"][0]["voice"] == "mesmer:edwin"
+    assert db.project(book(series=""))["actors"][0]["voice"] == "fish:hollis"
+    voices[0]["available"] = False
+    assert db.project(book(series=""))["actors"][0]["voice"] == "mesmer:edwin"
+    voices[0]["available"] = True
+    assert client.post(url, json={"voice": ""}).is_success
+    assert client.get("/api/setup").json()["preferred_narrator"] == ""
+    assert db.project(book(series=""))["actors"][0]["voice"] == "mesmer:edwin"

@@ -1,10 +1,12 @@
 # Local voices
 
-Choose **Mesmer** for quick English readings. Choose a **Qwen** preset when the script calls for specific delivery. Use **VoiceDesign** to create a new character from a written description, then reuse that performance with Qwen Base.
+Start with **Compare voices** in the library. Pick two voices, type a paragraph from your book, and press **Prepare audition**. Listen to how each narrator handles a pause, a question or a change of mood. Choose a favorite to see its name and model.
 
 | Engine | What it does | Hardware |
 | --- | --- | --- |
 | MesmerTools Paradee | Ten English voices, including four British voices. The compact Heart v2g+ model and nine Phonon students share the same pronunciation dictionary. | CPU, Node.js 20+ |
+| [Breeze TTS 2](narrators.md) | English and Mandarin narration, voice design and reusable voice references. | Vulkan by default |
+| [Fish Audio S2 Pro](narrators.md) | Multilingual narration from a reference clip and transcript. | Vulkan by default |
 | Qwen3-TTS CustomVoice | Nine preset speakers with text instructions for delivery. | Vulkan by default |
 | Qwen3-TTS VoiceDesign | An original voice from a description and a short audition script. | Vulkan by default |
 | Qwen3-TTS Base | New speech conditioned on a saved clip. A matching transcript supplies additional context. | Vulkan by default |
@@ -14,7 +16,7 @@ Choose **Mesmer** for quick English readings. Choose a **Qwen** preset when the 
 - Listen to a paragraph before recording the whole book. Short names, isolated punctuation and unusually long sentences need particular attention.
 - Lock a take once it sounds right. Repeating a Qwen request with the same seed can produce a slightly different performance on a GPU. The recorded WAV preserves the exact take.
 - For a new voice, write a short audition that represents the character's usual delivery. A clean 5–12 second clip with one speaker works well. Use only recordings you have permission to use.
-- If a recording has no accurate transcript, leave that field empty. Qwen can use the voice alone. With a transcript, use the exact words from the clip. Cloned performances inherit their style from that clip. Explicit acting instructions go to CustomVoice and VoiceDesign.
+- Enter the exact words of the recorded sample to use a voice with Breeze and Fish. Only the first 25 seconds are kept. Qwen Base can also work without a transcript. A voice inherits its style from the clip.
 - For a difficult name, add the written name and a phonetic spelling. Provide IPA for Mesmer if the spelling falls short. Its English sound inventory approximates IPA, including stress marks and common diphthongs. Unsupported symbols produce an error so you can adjust the entry. Qwen uses the phonetic spelling. Neither path alters the printed text.
 - With Mesmer, common directions such as “quiet”, “urgent” and “curious” adjust intonation on the nine Phonon voices. Heart uses fixed intonation. These controls are more limited than Qwen's acting instructions.
 

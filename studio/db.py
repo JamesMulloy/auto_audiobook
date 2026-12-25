@@ -132,6 +132,52 @@ def export_folder():
     return Path(row[0]) if row else EXPORTS
 
 
+def preference(con, key):
+    row = con.execute("SELECT value FROM preferences WHERE key=?", (key,)).fetchone()
+    return row[0] if row else ""
+
+
+def set_preference(con, key, value):
+    if value:
+        con.execute("INSERT OR REPLACE INTO preferences VALUES(?,?)", (key, value))
+    else:
+        con.execute("DELETE FROM preferences WHERE key=?", (key,))
+
+
+def is_solo(con, book):
+    return preference(con, "solo:" + book) == "1"
+
+
+def local_voices(con):
+    from . import engines
+
+    items = engines.catalog()
+    references = engines.reference_engines()
+    for v in rows(con, "SELECT * FROM voices ORDER BY rowid DESC"):
+        recorded = (MEDIA / v["audio"]).is_file()
+        items.append(dict(**v, engine="library", available="qwen" in references and recorded))
+        if recorded and (v["transcript"] or "").strip():
+            for engine in references:
+                if engine != "qwen":
+                    items.append(dict(v, id=f"{engine}:{v['id']}", engine=engine, available=True))
+    return items
+
+
+def installed_local_voice(voice, voices):
+    return not voice.startswith("external:") and any(
+        v["id"] == voice and v["available"] for v in voices
+    )
+
+
+def preferred_narrator(con, voices=None):
+    voice = preference(con, "preferred_narrator")
+    if not voice:
+        return ""
+    if voices is None:
+        voices = local_voices(con)
+    return voice if installed_local_voice(voice, voices) else ""
+
+
 def touch(conn, book):
     change(conn, "books", book, dict(updated=time.time()))
 
@@ -152,16 +198,17 @@ def actor_for(conn, book, name):
         used = {a["voice"] for a in found}
         voice = next((v for v in VOICES if v not in used), VOICES[1 + len(found) % (len(VOICES) - 1)])
     series = one(conn, "SELECT series FROM books WHERE id=?", book)["series"]
+    prior = None
     if series and name != "Unknown":
         prior = conn.execute(
             """SELECT a.* FROM actors a JOIN books b ON b.id=a.book
           WHERE b.series=? COLLATE NOCASE AND b.id<>? AND a.name=? ORDER BY b.updated DESC LIMIT 1""",
             (series, book, name),
         ).fetchone()
-        if prior:
-            voice, direction, aliases, rate = (
-                prior[k] for k in ("voice", "direction", "aliases", "rate")
-            )
+    if prior:
+        voice, direction, aliases, rate = (prior[k] for k in ("voice", "direction", "aliases", "rate"))
+    elif name == "Narrator":
+        voice = preferred_narrator(conn) or voice
     add(
         conn,
         "actors",
@@ -239,18 +286,23 @@ STATS = """count(l.id) AS total, coalesce(sum(l.audio<>'' OR l.kind='silence'),0
 
 def library(archived=False):
     with db() as con:
-        return rows(
+        books = rows(
             con,
-            f"""SELECT b.*,count(distinct c.id) AS chapters,{STATS} FROM books b
+            f"""SELECT b.*,p.value AS solo,count(distinct c.id) AS chapters,{STATS} FROM books b
+          LEFT JOIN preferences p ON p.key='solo:'||b.id
           JOIN chapters c ON c.book=b.id JOIN lines l ON l.chapter=c.id WHERE b.archived=?
           GROUP BY b.id ORDER BY b.updated DESC""",
             int(archived),
         )
+        for book in books:
+            book["solo"] = book["solo"] == "1"
+        return books
 
 
 def project(book):
     with db() as con:
         data = one(con, "SELECT * FROM books WHERE id=?", book)
+        data["solo"] = is_solo(con, book)
         data["warnings"] = json.loads(data["warnings"])
         data["chapters"] = rows(
             con,

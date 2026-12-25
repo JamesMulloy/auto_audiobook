@@ -3,6 +3,7 @@ import { createPortal } from "react-dom"
 import { createRoot } from "react-dom/client"
 import {
   LibraryBig,
+  BookOpen,
   ScrollText,
   UsersRound,
   Languages,
@@ -47,9 +48,11 @@ import { Script } from "./Script"
 import { VoiceLibrary, Cast, Words } from "./Voices"
 import { Connections } from "./Connections"
 import { Finish } from "./Finish"
+import { Overview } from "./Overview"
 
 const navIcons = {
   Library: LibraryBig,
+  Overview: BookOpen,
   Script: ScrollText,
   "Voice cast": UsersRound,
   Pronunciations: Languages,
@@ -165,7 +168,7 @@ function App() {
     stop()
     bookId.current = id
     setBook(data)
-    navigate("Script")
+    navigate("Overview")
   }
   async function refresh() {
     const id = bookId.current
@@ -229,8 +232,11 @@ function App() {
       ) {
         const voices = data.voice
           ? [data.voice]
-          : book?.actors.filter((a) => a.n && (!data.actor || a.name === data.actor)).map((a) => a.voice) ||
-            []
+          : book?.actors
+              .filter((a) =>
+                book.solo ? a.name === "Narrator" : a.n && (!data.actor || a.name === data.actor),
+              )
+              .map((a) => a.voice) || []
         ids = [...new Set(voices.filter((v) => v.startsWith("external:")).map((v) => v.split(":")[1]))]
       }
       let estimate = ""
@@ -313,6 +319,9 @@ function App() {
   }
   let content: ReactNode
   switch (page) {
+    case "Overview":
+      content = <Overview />
+      break
     case "Script":
       content = <Script />
       break
@@ -353,7 +362,7 @@ function App() {
                 <ChevronLeft />
                 All books
               </button>
-              <button className="miniBook" onClick={() => navigate("Script")}>
+              <button className="miniBook" onClick={() => navigate("Overview")}>
                 <Cover book={book} />
                 <div>
                   <strong>{book.title}</strong>
@@ -363,7 +372,8 @@ function App() {
                 </div>
               </button>
               <div className="navgroup">
-                <div className="eyebrow">Production</div>
+                {item("Overview")}
+                <div className="eyebrow">Editing</div>
                 {(["Script", "Voice cast", "Pronunciations", "Export"] as Page[]).map((p) => item(p))}
               </div>
             </>
