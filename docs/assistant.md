@@ -61,6 +61,14 @@ Open a book and select **Assistant → Cast characters → Copy prompt**. Paste 
 
 At connection time Folio advertises instructions, tool names, descriptions and argument schemas. Tool discovery works with the desktop closed. The chat client decides which descriptions to show the model and how long to keep results. The optional `create_audiobook` prompt gives the assistant a longer workflow.
 
+To see what your installed copy advertises, run this from the Folio folder in PowerShell. It starts a temporary MCP connection, lists the tools and prompts, and exits without opening a book or calling any of the tools.
+
+```powershell
+.venv\Scripts\python.exe tools\inspect_mcp.py --tool read_passage
+```
+
+Omit `--tool read_passage` to see all definitions and server instructions. Add `--output folio-tools.json` to save them. This shows what Folio offers a client. The client controls how much of that information enters any particular model request.
+
 | Request | Information returned to chat |
 | --- | --- |
 | Find or describe a book | IDs, titles, cast and voice settings, chapter progress, warnings and export paths. An optional estimate counts remaining connected speech and uses saved prices when available. |
