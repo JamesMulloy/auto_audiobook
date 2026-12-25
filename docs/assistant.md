@@ -35,7 +35,7 @@ For a client with an `mcpServers` configuration, merge this entry with your exis
 > Use Folio’s sample story. Ask me one question at a time. Let me compare two local narrators and choose voices for Nell and Tomas. Make a chaptered M4B when I’m happy with the cast.
 
 1. Click **A** or **B** in the **Voice samples** bar in Folio. Reply in chat, for example “Use B, about 5% slower. Give Nell a different voice.” You can also let the assistant choose. Auditions leave your cast unchanged.
-2. Ask for a pronunciation, such as “Read Greyhaven as Gray hay ven.” This affects speech and preserves the printed text. Locked takes stay as recorded.
+2. Try “Read ‘All aboard for Greyhaven’ with Gray hay ven and Gree hav en. Let me pick before you save it.” Both clips use the same voice. Listen to A and B, then ask the assistant to save your choice. The printed text and locked takes stay as they were.
 3. Ask for the full book or one chapter. M4B keeps chapters in one file. You can also request a single MP3, separate MP3s by chapter, WAV, FLAC, a read-along or captions alongside the audio.
 4. Keep Folio open until recording finishes. Ask for progress, tell the assistant to stop, or press **Stop** in Folio. Repeating the export reuses finished takes. The result is a local file. Open it from chat if supported, or use **Open folder** in Folio.
 
@@ -51,7 +51,7 @@ Open a book and select **Assistant → Cast characters → Copy prompt**. Paste 
 
 1. Approve the request for that book in Folio. The assistant can now page through the editable script, search for a word, find a character’s dialogue or inspect flagged lines with nearby context.
 2. Ask for a **casting brief** to rank speaking roles and find representative audition lines. Folio excludes the narrator and reports unresolved dialogue separately. An excerpt can help choose a voice. It may miss a change in the character later in the story.
-3. Ask for a **scene preview** to hear the chosen voices in sequence with their pauses. A preview uses up to 12 consecutive lines in one chapter, 3,000 spoken characters and five minutes. Choose **Play scene** in Folio. Folio keeps recorded lines for the final export.
+3. Ask the assistant to suggest scenes and tell you who speaks in each. Pick one for a **scene preview** to hear the chosen voices in sequence with their pauses. A preview uses up to 12 consecutive lines in one chapter, 3,000 spoken characters and five minutes. Choose **Play scene** in Folio. Folio keeps recorded lines for the final export.
 4. If a speaker is wrong, ask the assistant to propose corrections. Review the old and new names and the text in Folio. You can decline the entire batch. Accepting marks the affected lines as manually reviewed and clears their old takes. Locked lines and earlier manual edits stay protected.
 5. Ask the assistant to add agreed production notes for the book or a character. Edit or delete them in **Notebook**. In a later chat, ask it to read those notes after access is approved.
 
@@ -67,10 +67,15 @@ At connection time Folio advertises instructions, tool names, descriptions and a
 | Audition voices | Labels, voice IDs and local audio paths. Folio can choose a passage on this PC without returning its text. |
 | Read a passage after approval | By default, 20 matching script lines with speaker and editing details. A page holds up to 100 lines and 24,000 script characters, including any neighboring lines. The assistant can request more pages until it has read the entire book. |
 | Ask for a casting brief after approval | Up to six roles per page with counts, chapter ranges and up to two excerpts per role. |
+| Find names after approval | Up to 20 pronunciation candidates per page, each with a count, an example of up to 180 characters and a line ID. |
+| Suggest scenes after approval | Up to three excerpts of at most 180 characters each, with speaker names, locations and listening tips. |
+| Check recordings | Readiness counts and up to 50 issues, including line IDs, speaker names and reasons. No script text, audio generation or transcription. |
 | Read the notebook after approval | Five notes per page, optionally filtered to one role. |
 | Record or export | Job IDs, progress, review or approval status and local paths for completed files. |
 
 For a long read, ask the assistant to use `read_passage(compact=true)` and follow `next_offset` until it is null. This sends column names once per page, followed by rows containing chapter number, line number, line ID, speaker and text. Ask which chapters it has actually read. A chat client can summarize or discard earlier pages as its context fills.
+
+For a specific recording issue, the assistant can pass its line ID to `read_passage` with `context=2`. This requests that line and up to two neighboring lines on each side in the same chapter. Reading them requires book access.
 
 ## What the assistant can access
 
@@ -94,4 +99,5 @@ If no tools appear, verify both paths, enable the server for this project and op
 The [Python MCP SDK](https://py.sdk.modelcontextprotocol.io/run/) supplies stdio discovery, validation and structured tool results. The app uses a separate, per-launch assistant key protected by Windows DPAPI. Only the desktop holds the approval interface. All recording runs in the same job queue as work started in the window.
 
 - **Library and recording** use `list_books`, `import_book`, `describe_book`, `list_voices`, `preview_voices`, `set_cast`, `set_pronunciation`, `make_audiobook`, `job_status` and `stop_job`. Use `describe_book(estimate=true)` before a connected export. A missing price means the cost is unknown.
-- **Book-specific assistance** begins with `request_book_access`. Once approved, use `read_passage`, `casting_brief`, `preview_scene`, `list_notes`, `save_note` and `assign_speakers`. Add a missing character with `create=true` and a voice in a `set_cast` part before proposing corrections. A batch of up to 50 corrections applies together after desktop review.
+- **Pronunciation trials** use `preview_pronunciations` with two to four spoken spellings. The tool uses a supplied sentence or the word alone and leaves the dictionary unchanged. Run `check_recordings` before export to catch blockers. Both work without script access.
+- **Book-specific assistance** begins with `request_book_access`. Once approved, use `read_passage`, `casting_brief`, `suggest_scenes`, `preview_scene`, `find_pronunciations`, `list_notes`, `save_note` and `assign_speakers`. Add a missing character with `create=true` and a voice in a `set_cast` part before proposing corrections. A batch of up to 50 corrections applies together after desktop review.

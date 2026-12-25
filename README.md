@@ -24,6 +24,8 @@ Open **Assistant → Connect a chat app** for this PC’s configuration. Open a 
 
 > Ask to read my script. Find the characters with the most dialogue, audition two voices on a line they actually say, and play a short scene with the cast. Save our decisions in the notebook.
 
+Try **Assistant → Pronounce names** to compare two readings of an unfamiliar name in the same voice. **Choose a scene** finds short passages for a cast audition. **Check before export** reports missing recordings, unavailable voices and flagged lines without sharing the script.
+
 Folio asks before sharing the script and notebook. Access lasts one hour for that book and connection. Use **Assistant → Stop sharing** to end it sooner. You can make an audiobook without sharing the text in chat.
 
 ![Assistant conversation starters and the Stop sharing control for the sample book](docs/assistant.png)
@@ -57,10 +59,13 @@ To choose a narrator before importing a book, start with **Compare voices** in t
 
 ### Work through a long book
 
-- Search **Library** by title, author or series and filter by recording status. In **Overview**, filter the chapters, then record the first unfinished match or open a chapter in **Script**.
+- Pin active projects in **Library** to keep them at the top of **Recently updated**. Filter chapters in **Overview** to record the first unfinished match, or use **Choose scene** to hear how the cast sounds together.
+- Open **Voice cast → Reuse cast** to compare performances with another book. Select the matching roles whose voices, speeds and directions you want to copy. Review the number of takes that will need recording again. Locked takes stay in place.
+- **Pronunciations → Find names** shows possible names and acronyms with examples and counts of mentions that lack a rule. Check each suggestion by ear. The finder relies on capitalization and can miss unfamiliar words.
+- Use **Export → Check recordings** to find missing or damaged takes and unavailable voices without generating audio. Choose **Open line** to edit a problem, or enter a chapter line number in **Script** and press **Go**.
 - In **Script**, use **J** and **K** to move between lines, **Enter** to edit the selected line, **P** to play a take and **/** to search. **Save & next** and **Approve & next** keep you moving through a review queue.
 - In **Voice cast**, edit a role and use **Find a line** to compare two voices on the same dialogue. Press **A** or **B** in the blind audition to listen. Trying the winner updates the draft. Select **Save role** to keep it. Changing player speed only changes what you hear while listening.
-- In **Notebook**, keep notes on the whole book or a specific character. Merge duplicate roles to move their notes, aliases and lines together. Notes stay out of the spoken script, captions and connected analysis.
+- In **Notebook**, keep notes on the whole book or a specific character. **Copy notes** copies the visible notes as Markdown. Notes stay out of the spoken script, captions and connected analysis.
 
 ![Folio script with individual speakers and playback controls](docs/script.png)
 
