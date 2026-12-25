@@ -7,6 +7,7 @@ the desktop API inside calls so discovering tools never opens or initializes a l
 import json
 import re
 import time
+from contextvars import copy_context
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -151,14 +152,17 @@ def describe_book(
 
 
 def request_book_access(book: Id) -> dict:
-    """Ask in Folio to read this book's script and notebook and add notes for one hour.
-    Optional for casting and recording. Only request when the listener wants text-based help.
+    """Request access to this book's script and notes if describe_book.text_access is false.
+    Interactive connections get a one-hour grant after approval in Folio.
     """
     client = sharing.current()
     with db.db() as con:
         title = db.one(con, "SELECT title FROM books WHERE id=? AND archived=0", book)["title"]
 
     def authorize(job):
+        if sharing.unattended.get():
+            sharing.require(book, client)
+            return dict(message="This connection already has access to the active book.")
         if not sharing.allowed(book, client):
             job.request_approval(
                 f"Share the script and notebook for “{title}” with this chat connection for one hour? "
@@ -283,7 +287,7 @@ def assign_speakers(
     book: Id,
     changes: Annotated[list[attribution.Attribution], Field(min_length=1, max_length=50)],
 ) -> dict:
-    """With text access, propose speaker corrections for desktop approval. Use line IDs and
+    """With text access, apply speaker corrections. Interactive clients need desktop approval. Use line IDs and
     expected_speaker from read_passage and existing cast names. Skip locked or manual lines.
     The entire batch must match. Corrected lines need fresh recordings.
     """
@@ -295,11 +299,12 @@ def assign_speakers(
 
     def apply(job):
         if plan:
-            job.request_approval(
-                f"Change the speakers in “{title}”? The {len(plan)} selected "
-                "lines will be marked reviewed and need new recordings.",
-                dict(ids=[], changes=plan),
-            )
+            if not sharing.unattended.get():
+                job.request_approval(
+                    f"Change the speakers in “{title}”? The {len(plan)} selected "
+                    "lines will be marked reviewed and need new recordings.",
+                    dict(ids=[], changes=plan),
+                )
             with sharing.writing(book, client):
                 job.check()
                 attribution.assign_speakers(book, changes, approved=plan)
@@ -321,7 +326,7 @@ def import_book(
     paragraphs: bool = True,
 ) -> dict:
     """Import one user-supplied local file (absolute path), pasted text or Folio's sample.
-    Omit all three to open the desktop book picker. File paths need approval in Folio.
+    Only interactive clients can omit the source to open the desktop book picker.
     Check job_status for the new book ID, then describe_book before discussing the cast.
     """
     from fastapi import UploadFile
@@ -330,6 +335,8 @@ def import_book(
 
     if sum([bool(file_path), bool(text.strip()), sample]) > 1:
         raise ValueError("Choose only one source for the book.")
+    if sharing.unattended.get() and not (file_path or text.strip() or sample):
+        raise ValueError("Provide a local file path, pasted text or sample=true in unattended mode.")
 
     def read(job):
         def ingest(file=None):
@@ -351,7 +358,9 @@ def import_book(
                 raise ValueError("Choose an absolute local file path, or use the book picker.")
             if path.suffix.lower() not in api.BOOK_EXTENSIONS:
                 raise ValueError("Choose an EPUB, TXT, DOCX, PDF or Markdown file.")
-            job.request_approval(f"Import this book into Folio? {path}")
+            if not sharing.unattended.get():
+                job.request_approval(f"Import this book into Folio? {path}")
+            job.check()
         else:
             if not hasattr(api.app.state, "choose_book"):
                 raise ValueError("Open Folio to choose a book or provide the absolute file path.")
@@ -496,7 +505,7 @@ def _audition(info, speaker, variants, rate=None, direction=None):
                 counts["bytes"] += len(spoken.encode())
                 if spoken not in passages:
                     passages.append(spoken)
-        if usage:
+        if usage and not sharing.unattended.get():
             job.request_approval(
                 "Send these samples to the selected voice connections for a preview? "
                 + " ".join(f"“{text}”" for text in passages),
@@ -539,7 +548,7 @@ def preview_scene(book: Id, first_line: Id, count: Annotated[int, Field(ge=1, le
 
     def record(job):
         usage = api.scene_usage(info, lines, check=job.check)
-        if usage["ids"]:
+        if usage["ids"] and not sharing.unattended.get():
             job.request_approval(
                 f"Preview a scene from “{info['title']}”, chapter {lines[0]['number']}, "
                 f"lines {lines[0]['idx']}–{lines[-1]['idx']}? Voice connections will receive "
@@ -562,7 +571,7 @@ def make_audiobook(
     chapter: Id | None = None,
     check_speech: bool = False,
 ) -> dict:
-    """Record missing audio and export after the listener agrees on the cast and format.
+    """Record missing audio and export using the chosen cast and format.
     Default is one chaptered M4B. 'chapters' makes separate MP3s. Omit chapter for the
     whole book. Check job_status for finished paths, approval requests or review flags.
     Repeat with the same settings to resume after a stop.
@@ -588,13 +597,13 @@ def make_audiobook(
 
     def export(job):
         usage = api.estimate_usage(data, check=job.check)
-        if usage["ids"]:
+        if usage["ids"] and not sharing.unattended.get():
             job.request_approval(
                 f"Record “{title}” and export {', '.join(data.formats)}? "
                 f"Voice connections will receive {usage['lines']:,} lines ({usage['chars']:,} characters).",
                 usage,
             )
-            data.confirmed = usage["ids"]
+        data.confirmed = usage["ids"]
         job.check()
         return api.perform(data, job)
 
@@ -604,7 +613,12 @@ def make_audiobook(
 def _start(name, book, task):
     from . import api
 
-    job = api.job.start(name, book, task, assistant=True, client=sharing.connection.get())
+    # A recording runs on a separate thread. Carry only the launching request's
+    # context into that job, never a process-wide permission switch.
+    context = copy_context()
+    job = api.job.start(
+        name, book, lambda j: context.run(task, j), assistant=True, client=sharing.owner()
+    )
     return job_status(job["id"], wait_seconds=2)
 
 
@@ -621,7 +635,7 @@ def job_status(job_id: Id | None = None, wait_seconds: Annotated[int, Field(ge=0
         # A retained import/export ID lets a reconnecting chat check its progress.
         # Voice samples, approvals, and unqualified latest-job queries stay scoped.
         if not task.get("assistant") or not (
-            api.job.owns(task["id"], sharing.connection.get())
+            api.job.owns(task["id"], sharing.owner())
             or (job_id and task["name"] in ("Export", "Import book"))
         ):
             return dict(
@@ -669,7 +683,7 @@ def stop_job(job_id: Id) -> dict:
     """Stop a specific chat task at the listener's request. Completed takes are saved."""
     from . import api
 
-    if not api.job.owns(job_id, sharing.connection.get()):
+    if not api.job.owns(job_id, sharing.owner()):
         raise ValueError("Only tasks started from this chat connection can be stopped here.")
     api.job.cancel(job_id)
     return job_status(job_id)

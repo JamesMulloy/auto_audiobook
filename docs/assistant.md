@@ -15,7 +15,7 @@ Use absolute paths under the folder containing **Folio.cmd**. To get the two pat
 (Resolve-Path folio_mcp.py).Path
 ~~~
 
-The first path is the **command**. The second is its **only argument**. Use the console Python executable so the client can exchange messages over standard input and output. No URL, shared token, or extra language model connection in Folio is needed.
+The first path is the **command**. The second is the **first argument**. Use the console Python executable so the client can exchange messages over standard input and output. No URL, shared token, or extra language model connection in Folio is needed.
 
 For a client with an `mcpServers` configuration, merge this entry with your existing servers and replace both example paths.
 
@@ -29,6 +29,22 @@ For a client with an `mcpServers` configuration, merge this entry with your exis
   }
 }
 ~~~
+
+## Unattended mode
+
+For a trusted local chat client, select **Assistant → Connect a chat app → Use unattended mode in the copied configuration** and copy the JSON. For an existing connection, add `--unattended` as a separate argument after the script path and restart the MCP connection.
+
+```json
+"args": ["C:\\Apps\\Folio\\folio_mcp.py", "--unattended"]
+```
+
+The first tool call starts a windowless worker if Folio is closed. Give the assistant an absolute local path, paste text, use a library book or ask for the sample. The Windows file picker needs an interactive connection. To see progress in the desktop app, open the usual Folio shortcut. It joins the running worker. A worker that stays windowless exits after 15 minutes of inactivity and keeps running during a recording.
+
+> Use Folio to turn the sample into a chaptered M4B. Choose a local cast, fix clear speaker mistakes, record it and give me the file.
+
+**Every chat using this connection** can read active scripts and notebooks, add notes, import supported local files, correct speakers and start recordings without approval in Folio. Your chat service may receive book text. Configured speech providers can receive text and charge you automatically. Locked takes and checks for stale edits still apply. Your chat client may have its own tool permissions.
+
+To restore regular approvals, remove `--unattended` and restart the connection. **Stop sharing** controls the temporary grants of regular connections. It does not disable unattended mode or erase data a client already received.
 
 ## Try it
 
@@ -49,10 +65,10 @@ Open a book and select **Assistant → Cast characters → Copy prompt**. Paste 
 
 > Read the first scene and tell me who speaks. Find one quiet line and one urgent line for the lead. Let me compare two local voices, play the scene with our choices, then save a note about the pace.
 
-1. Approve the request for that book in Folio. The assistant can now page through the editable script, search for a word, find a character’s dialogue or inspect flagged lines with nearby context.
+1. On a regular connection, approve the request for that book in Folio. Unattended connections can read active books immediately. The assistant can page through the editable script, search for a word, find a character’s dialogue or inspect flagged lines with nearby context.
 2. Ask for a **casting brief** to rank speaking roles and find representative audition lines. Folio excludes the narrator and reports unresolved dialogue separately. An excerpt can help choose a voice. It may miss a change in the character later in the story.
 3. Ask the assistant to suggest scenes and tell you who speaks in each. Pick one for a **scene preview** to hear the chosen voices in sequence with their pauses. A preview uses up to 12 consecutive lines in one chapter, 3,000 spoken characters and five minutes. Choose **Play scene** in Folio. Folio keeps recorded lines for the final export.
-4. If a speaker is wrong, ask the assistant to propose corrections. Review the old and new names and the text in Folio. You can decline the entire batch. Accepting marks the affected lines as manually reviewed and clears their old takes. Locked lines and earlier manual edits stay protected.
+4. If a speaker is wrong, ask the assistant to correct it. Regular connections show a batch for review in Folio. Unattended connections apply it directly. Corrections mark the affected lines as manually reviewed and clear their old takes. Locked lines and earlier manual edits stay protected.
 5. Ask the assistant to add agreed production notes for the book or a character. Edit or delete them in **Notebook**. In a later chat, ask it to read those notes after access is approved.
 
 ![Book access and the casting prompt for a selected book](assistant.png)
@@ -67,7 +83,9 @@ To see what your installed copy advertises, run this from the Folio folder in Po
 .venv\Scripts\python.exe tools\inspect_mcp.py --tool read_passage
 ```
 
-Omit `--tool read_passage` to see all definitions and server instructions. Add `--output folio-tools.json` to save them. This shows what Folio offers a client. The client controls how much of that information enters any particular model request.
+Omit `--tool read_passage` to see all definitions and server instructions. Add `--unattended` to inspect that mode or `--output folio-tools.json` to save the results. This shows what Folio offers a client. The client controls how much of that information enters any particular model request.
+
+In the table, approval applies to regular connections. Unattended connections have immediate access to active books.
 
 | Request | Information returned to chat |
 | --- | --- |
@@ -85,7 +103,7 @@ For a long read, ask the assistant to use `read_passage(compact=true)` and follo
 
 For a specific recording issue, the assistant can pass its line ID to `read_passage` with `context=2`. This requests that line and up to two neighboring lines on each side in the same chapter. Reading them requires book access.
 
-## What the assistant can access
+## What a regular connection can access
 
 - Use a trusted client. Its model can see your chat, tool inputs and responses including book and chapter titles, character names, cast settings, progress, warnings and file paths. Pasting text shares that text with the chat service. Folio can choose a passage for a voice sample without returning the manuscript to chat.
 - **Script and notebook sharing** is optional. Approval covers one book for one running MCP server process for an hour. Other conversations reusing that connection can also read the book and add notes. Each new connection needs approval. An orange dot beside **Assistant** means there are active grants. **Stop sharing** revokes all grants for the selected book. Archiving the book or closing Folio also ends access. Your chat service may keep text it already received.
@@ -96,7 +114,7 @@ For a specific recording issue, the assistant can pass its line ID to `read_pass
 
 ## If the conversation is interrupted
 
-The first tool call tries to open Folio if needed. For a long book, open Folio yourself before starting so the window belongs to your desktop session. Some [Windows process managers](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) close programs started by the client when it exits. An independently opened Folio can keep recording across a chat restart.
+The first tool call starts Folio if needed. Some [Windows process managers](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) close programs started by the client when it exits. For a long recording that must outlive a chat restart, you can launch Folio independently first. The connection’s approval settings still apply.
 
 Ask for the latest task on the same connection or the latest export for your title. A new connection can follow a previous import or export with its job ID. Use the original connection or the desktop to stop a job. The window remembers 32 previous tasks while open. Books, notes, takes and export history persist after a restart. If a request times out, check progress before repeating an import or export. Pending approval expires after ten minutes.
 
@@ -104,8 +122,8 @@ If no tools appear, verify both paths, enable the server for this project and op
 
 ## Integration details
 
-The [Python MCP SDK](https://py.sdk.modelcontextprotocol.io/run/) supplies stdio discovery, validation and structured tool results. The app uses a separate, per-launch assistant key protected by Windows DPAPI. Only the desktop holds the approval interface. All recording runs in the same job queue as work started in the window.
+The [Python MCP SDK](https://py.sdk.modelcontextprotocol.io/run/) supplies stdio discovery, validation and structured tool results. The worker uses separate per-launch keys for regular and unattended connections, protected by Windows DPAPI. The mode is chosen at server startup. Tool arguments cannot change it. All recording runs in the same job queue as work started in the window.
 
 - **Library and recording** use `list_books`, `import_book`, `describe_book`, `list_voices`, `preview_voices`, `set_cast`, `set_pronunciation`, `make_audiobook`, `job_status` and `stop_job`. Use `describe_book(estimate=true)` before a connected export. A missing price means the cost is unknown.
 - **Pronunciation trials** use `preview_pronunciations` with two to four spoken spellings. The tool uses a supplied sentence or the word alone and leaves the dictionary unchanged. Run `check_recordings` before export to catch blockers. Both work without script access.
-- **Book-specific assistance** begins with `request_book_access`. Once approved, use `read_passage`, `casting_brief`, `suggest_scenes`, `preview_scene`, `find_pronunciations`, `list_notes`, `save_note` and `assign_speakers`. Add a missing character with `create=true` and a voice in a `set_cast` part before proposing corrections. A batch of up to 50 corrections applies together after desktop review.
+- **Book-specific assistance** begins with `describe_book`. If `text_access` is false, call `request_book_access` for an active book. With access, use `read_passage`, `casting_brief`, `suggest_scenes`, `preview_scene`, `find_pronunciations`, `list_notes`, `save_note` and `assign_speakers`. Add a missing character with `create=true` and a voice in a `set_cast` part before correcting speakers. A batch of up to 50 corrections applies together.

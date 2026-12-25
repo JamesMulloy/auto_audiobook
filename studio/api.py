@@ -10,6 +10,7 @@ import re
 import secrets
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Literal
 
@@ -45,6 +46,7 @@ from .work import cover_image, ingest, job, perform
 
 TOKEN = secrets.token_urlsafe(32)
 ASSISTANT_TOKEN = secrets.token_urlsafe(32)
+UNATTENDED_TOKEN = secrets.token_urlsafe(32)
 _writes = asyncio.Lock()
 _during_job = {
     "/api/stop",
@@ -67,9 +69,11 @@ async def protect(request: Request, call_next):
     if request.url.hostname not in ("127.0.0.1", "localhost", "testserver"):
         return JSONResponse({"detail": "Invalid host"}, 400)
     if path.startswith("/api/assistant/"):
-        key = request.headers.get("x-assistant-key", "")
-        if not secrets.compare_digest(key.encode(), ASSISTANT_TOKEN.encode()):
+        key = request.headers.get("x-assistant-key", "").encode()
+        request.state.unattended = secrets.compare_digest(key, UNATTENDED_TOKEN.encode())
+        if not request.state.unattended and not secrets.compare_digest(key, ASSISTANT_TOKEN.encode()):
             return JSONResponse({"detail": "Reconnect to Folio."}, 403)
+        app.state.last_activity = time.monotonic()
     elif path.startswith(("/api/", "/media/")):
         key = request.headers.get("x-studio-key", "")
         if path.startswith("/media/"):
@@ -151,11 +155,17 @@ def control(command: str, data: dict, request: Request):
     if command not in assistant.COMMANDS:
         raise ValueError("Unknown Folio command.")
     client = sharing.connection.set(request.headers.get("x-folio-client", ""))
+    mode = sharing.unattended.set(request.state.unattended)
     try:
+        if sharing.unattended.get():
+            sharing.current()
+        elif show_window := getattr(app.state, "show_window", None):
+            show_window()
         return assistant.COMMANDS[command](**data)
     except ValidationError as e:
         raise RequestValidationError(e.errors()) from None
     finally:
+        sharing.unattended.reset(mode)
         sharing.connection.reset(client)
 
 

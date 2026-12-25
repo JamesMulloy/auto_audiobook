@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { Fragment, useEffect, useState } from "react"
 import { Check, Copy, LockKeyhole, BookOpen, Plug, ShieldCheck } from "lucide-react"
 import { api, qs, useApp, Modal } from "./core"
 import "./assistant.css"
@@ -67,6 +67,58 @@ function CopyButton({ text, label, primary = false }: { text: string; label: str
   )
 }
 
+function ConnectionConfig({ data }: { data: Access }) {
+  const [unattended, setUnattended] = useState(false)
+  const args = unattended ? [...data.args, "--unattended"] : data.args
+  const setup = JSON.stringify({ mcpServers: { folio: { command: data.command, args } } }, null, 2)
+  const fields = [
+    ["command", data.command],
+    ...args.map((arg, i) => [args.length === 1 ? "argument" : `argument ${i + 1}`, arg]),
+  ]
+  return (
+    <div className="stack">
+      <p>
+        In a trusted chat app, add a local MCP server named <strong>folio</strong>. Copy the JSON or enter the
+        command and each argument separately. Restart the connection and ask it to list your Folio books.
+      </p>
+      <div className="assistant-mode">
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={unattended}
+            onChange={(e) => setUnattended(e.target.checked)}
+            aria-describedby="unattended-details"
+          />
+          <strong>Use unattended mode in the copied configuration</strong>
+        </label>
+        <p id="unattended-details">
+          In this mode, Folio starts without a window or approval prompts. The chat app can read all active
+          books and notebooks, save notes, import local files, correct speakers and send text to speech
+          providers that may charge you.
+        </p>
+      </div>
+      <div className="assistant-config">
+        {fields.map(([label, value]) => (
+          <Fragment key={label}>
+            <span className="eyebrow">{label}</span>
+            <code>{value}</code>
+          </Fragment>
+        ))}
+      </div>
+      <div className="row wrap">
+        {fields.map(([label, value]) => (
+          <CopyButton key={label} label={`Copy ${label}`} text={value} />
+        ))}
+        <CopyButton key={setup} label="Copy JSON" text={setup} />
+      </div>
+      <small>
+        {!unattended && "Folio can open automatically when your assistant calls a tool. "}
+        No API key is needed for this connection.
+      </small>
+    </div>
+  )
+}
+
 export function Assistant({ access }: { access: ReturnType<typeof useAccess> }) {
   const { book, error, note } = useApp()
   const { data, refresh } = access
@@ -76,27 +128,27 @@ export function Assistant({ access }: { access: ReturnType<typeof useAccess> }) 
     {
       label: "Make an audiobook",
       prompt:
-        "Help me make an audiobook. Ask one question at a time, let me compare two local narrators, then confirm the cast and export a chaptered M4B.",
+        "Help me make an audiobook. Ask one question at a time, let me compare two local narrators, then use my choices to export a chaptered M4B.",
     },
     {
       label: "Cast characters",
       prompt:
-        "Ask to read my script and notebook. Let me compare voices on the main characters’ own dialogue, then play a short scene with our cast. Save our choices in the notebook.",
+        "Read my script and notebook. Let me compare voices on the main characters’ own dialogue, then play a short scene with our cast. Save our choices in the notebook.",
     },
     {
       label: "Check speakers",
       prompt:
-        "Ask to read my script, then check flagged dialogue in context. Show me your proposed speaker corrections and let me review them in Folio.",
+        "Check flagged dialogue against the surrounding lines in my script. Correct clear speaker mistakes, summarize what changed and ask me about ambiguous lines.",
     },
     {
       label: "Pronounce names",
       prompt:
-        "Ask to read my script, then find names that may be tricky to pronounce. Take them one at a time and let me hear two pronunciations before I choose.",
+        "Find names in my script that may be tricky to pronounce. Take them one at a time and let me hear two pronunciations before I choose.",
     },
     {
       label: "Choose a scene",
       prompt:
-        "Ask to read my script, then suggest two short scenes featuring the main cast. Tell me who speaks in each and play the one I pick.",
+        "Suggest two short scenes from my script featuring the main cast. Tell me who speaks in each and play the one I pick.",
     },
     {
       label: "Check before export",
@@ -114,15 +166,13 @@ export function Assistant({ access }: { access: ReturnType<typeof useAccess> }) 
     try {
       await api("chat-access/revoke" + qs({ book: id }), {})
       refresh()
-      note("Sharing stopped for this book.")
+      note("Sharing stopped for this book on regular connections.")
     } catch (e) {
       error(e)
     } finally {
       wait("")
     }
   }
-  const setup =
-    data && JSON.stringify({ mcpServers: { folio: { command: data.command, args: data.args } } }, null, 2)
   return (
     <>
       <header>
@@ -158,7 +208,7 @@ export function Assistant({ access }: { access: ReturnType<typeof useAccess> }) 
         <section className="panel assistant-access" aria-label="Book access">
           <h3>
             <ShieldCheck />
-            Book access
+            Book access for regular connections
           </h3>
           {!data ? (
             <div className="row">
@@ -189,42 +239,19 @@ export function Assistant({ access }: { access: ReturnType<typeof useAccess> }) 
             </strong>
           )}
           <p>
-            Connected assistants can see book details and casts, audition voices, and start exports. Reading
-            the script or notebook requires your approval for each book and connection.
+            Assistants can see book details and casts, audition voices, and start exports. Sharing a script
+            and notebook requires approval for each book and connection. Access lasts one hour or until you
+            close Folio. A chat may keep text it already received.
           </p>
           <p>
-            Access lasts one hour or until you close Folio. Stopping access can’t remove text already sent to
-            a chat.
+            <strong>Stop sharing</strong> only affects regular connections. Unattended connections can read
+            all active books and notebooks. To end that access, remove <code>--unattended</code> in your chat
+            app and restart the connection.
           </p>
         </section>
         {connecting && (
           <Modal title="Connect a chat app" close={() => connect(false)} wide>
-            <div className="stack">
-              <p>
-                In a trusted chat app, add a local MCP server named <strong>folio</strong>. Use the command
-                and argument below, or copy the JSON configuration. Restart the connection and ask it to list
-                your Folio books.
-              </p>
-              {data && setup && (
-                <>
-                  <div className="assistant-config">
-                    <span className="eyebrow">Command</span>
-                    <code>{data.command}</code>
-                    <span className="eyebrow">Argument</span>
-                    <code>{data.args[0]}</code>
-                  </div>
-                  <div className="row wrap">
-                    <CopyButton label="Copy command" text={data.command} />
-                    <CopyButton label="Copy argument" text={data.args[0]} />
-                    <CopyButton label="Copy JSON" text={setup} />
-                  </div>
-                </>
-              )}
-              <small>
-                Folio can open automatically when your assistant calls a tool. No API key is needed for this
-                connection.
-              </small>
-            </div>
+            {data ? <ConnectionConfig data={data} /> : <p>Loading configuration…</p>}
           </Modal>
         )}
       </div>

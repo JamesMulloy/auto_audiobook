@@ -85,6 +85,20 @@
 .content.assistant {
   max-width: 1030px;
 }
+.assistant-mode {
+  display: grid;
+  gap: 5px;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.assistant-mode label {
+  cursor: pointer;
+}
+.assistant-mode:has(:checked) {
+  background: #fdf3e7;
+  border-color: #e8c59e;
+}
 .assistant-config {
   display: grid;
   gap: 8px 18px;

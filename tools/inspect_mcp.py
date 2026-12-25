@@ -12,10 +12,13 @@ from mcp import Client, StdioServerParameters
 ROOT = Path(__file__).resolve().parents[1]
 
 
-async def discover(home: Path) -> dict:
+async def discover(home: Path, *, unattended: bool = False) -> dict:
+    args = [str(ROOT / "folio_mcp.py")]
+    if unattended:
+        args.append("--unattended")
     server = StdioServerParameters(
         command=sys.executable,
-        args=[str(ROOT / "folio_mcp.py")],
+        args=args,
         cwd=home,
         env={"AUTOBOOK_HOME": str(home)},
     )
@@ -37,11 +40,12 @@ async def discover(home: Path) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--unattended", action="store_true", help="Inspect the unattended instructions")
     parser.add_argument("--tool", help="Show one tool definition by name, e.g. read_passage")
     parser.add_argument("--output", type=Path, help="Write UTF-8 JSON to this file")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        data = asyncio.run(discover(Path(folder)))
+        data = asyncio.run(discover(Path(folder), unattended=args.unattended))
     if args.tool:
         by_name = {t["name"]: t for t in data["tools"]}
         if args.tool not in by_name:

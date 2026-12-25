@@ -20,3 +20,11 @@ def test_discovery_lists_the_actual_commands_without_creating_a_library(tmp_path
     assert not (tmp_path / "library.sqlite3").exists()
     assert not (tmp_path / "assistant.session").exists()
     assert str(tmp_path) not in json.dumps(report)
+
+
+def test_unattended_discovery_changes_instructions_without_starting_the_worker(tmp_path):
+    report = asyncio.run(discover(tmp_path, unattended=True))
+    assert "without desktop prompts" in report["instructions"]
+    assert {t["name"] for t in report["tools"]} == assistant.COMMANDS.keys()
+    assert not any(tmp_path.glob("*.session"))
+    assert not (tmp_path / "library.sqlite3").exists()

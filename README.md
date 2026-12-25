@@ -24,6 +24,8 @@ Open **Assistant → Connect a chat app** for this PC’s configuration. Open a 
 
 > Ask to read my script. Find the characters with the most dialogue, audition two voices on a line they actually say, and play a short scene with the cast. Save our decisions in the notebook.
 
+For a trusted local client, [unattended mode](docs/assistant.md#unattended-mode) starts Folio in the background. It lets that connection read active books, import files, change speakers and use configured speech providers without Folio prompts. Paid services can charge you automatically.
+
 Try **Assistant → Pronounce names** to compare two readings of an unfamiliar name in the same voice. **Choose a scene** finds short passages for a cast audition. **Check before export** reports missing recordings, unavailable voices and flagged lines without sharing the script.
 
 Folio asks before sharing the script and notebook. Access lasts one hour for that book and connection. Use **Assistant → Stop sharing** to end it sooner. You can make an audiobook without sharing the text in chat.
@@ -103,4 +105,4 @@ Set-Location ..
 .venv\Scripts\python.exe tools\test_mcp.py
 ~~~
 
-Set `$env:TEST_QWEN = '1'` for the optional Qwen tests or `$env:TEST_NARRATORS = '1'` to record and check speech with both Breeze and Fish after installing them together. Playwright uses installed Edge by default. The desktop smoke test runs a hidden window and a temporary library alongside any open Folio window. The MCP smoke test runs two real stdio clients against a temporary library. It checks sharing, reading, notes, local auditions, a cast scene, reconnection, M4B, MP3, a read-along and captions. The tests use local voices and synthetic provider responses.
+Set `$env:TEST_QWEN = '1'` for the optional Qwen tests or `$env:TEST_NARRATORS = '1'` to record and check speech with both Breeze and Fish after installing them together. Playwright uses installed Edge by default. The desktop smoke test opens a hidden window on a background worker in a temporary library. The MCP smoke test exercises both regular and unattended stdio connections with isolated libraries. It checks sharing, reading, notes, local auditions, a cast scene, reconnection, M4B, MP3, a read-along and captions. The tests use local voices and synthetic provider responses.

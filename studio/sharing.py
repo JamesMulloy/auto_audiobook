@@ -1,4 +1,4 @@
-"""Short-lived manuscript grants, scoped to a book and one stdio server process."""
+"""Per-connection manuscript access for interactive and unattended clients."""
 
 import re
 import threading
@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from . import db
 
 connection = ContextVar("folio_connection", default="")
+unattended = ContextVar("folio_unattended", default=False)
 _lock = threading.RLock()
 _until: dict[tuple[str, str], float] = {}
 
@@ -20,18 +21,33 @@ def current() -> str:
     return client
 
 
+def owner() -> tuple[bool, str]:
+    """Job ownership includes the capability used to launch it."""
+    return unattended.get(), connection.get()
+
+
 def grant(book: str, client: str):
     with _lock:
         _until[book, client] = time.monotonic() + 3600
 
 
 def allowed(book: str, client: str | None = None) -> bool:
+    if unattended.get():
+        if client is not None and client != current():
+            return False
+        with db.db() as con:
+            return (
+                con.execute("SELECT 1 FROM books WHERE id=? AND archived=0", (book,)).fetchone()
+                is not None
+            )
     with _lock:
         return _until.get((book, client or connection.get()), 0) > time.monotonic()
 
 
 def require(book: str, client: str | None = None):
     if not allowed(book, client):
+        if unattended.get():
+            raise ValueError("Choose an active book in the library.")
         raise ValueError("Use request_book_access first. The listener must approve in Folio.")
 
 

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 from pathlib import Path
 
@@ -214,6 +215,74 @@ def smoke(home):
             app.terminate()
 
 
+async def unattended_session(home):
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=[str(ROOT / "folio_mcp.py"), "--unattended"],
+        cwd=home,
+        env={"AUTOBOOK_HOME": str(home)},
+    )
+    source = home / "A short story.txt"
+    source.write_text(
+        "The moon rose over the harbour.\n\nThe ferry carried one passenger.", encoding="utf-8"
+    )
+    async with Client(server) as client:
+        assert "without desktop prompts" in client.instructions
+        assert not (await call(client, "list_books"))["books"]
+        result = await finish(client, await call(client, "import_book", file_path=str(source)))
+        book = result["book"]
+        assert (await call(client, "describe_book", book=book))["text_access"]
+        page = await call(client, "read_passage", book=book)
+        assert any("harbour" in row["text"] for row in page["lines"])
+        await call(client, "save_note", book=book, title="Direction", body="Warm and measured.")
+        await call(
+            client,
+            "set_cast",
+            book=book,
+            solo=True,
+            parts=[dict(speaker="Narrator", voice="mesmer:maeve")],
+        )
+        result = await finish(client, await call(client, "make_audiobook", book=book))
+        output = next(Path(p) for p in result["output"]["files"] if p.endswith(".m4b"))
+        assert output.is_relative_to(home) and output.stat().st_size > 10000
+    async with Client(server) as client:
+        assert (await call(client, "list_notes", book=book))["notes"][0]["title"] == "Direction"
+        assert str(output) in (await call(client, "describe_book", book=book))["latest_export"]["files"]
+
+
+def unattended_smoke():
+    """Use the real background host with a shorter idle timeout and a temporary library."""
+    with tempfile.TemporaryDirectory() as folder:
+        home = Path(folder).resolve()
+        with subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import folio; folio.BACKGROUND_IDLE = 10; folio.main()",
+                "--background",
+            ],
+            cwd=ROOT,
+            env={**os.environ, "AUTOBOOK_HOME": str(home)},
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ) as worker:
+            try:
+                deadline = time.monotonic() + 15
+                while not (home / "unattended.session").exists():
+                    assert worker.poll() is None and time.monotonic() < deadline, "Worker did not start"
+                    time.sleep(0.1)
+                asyncio.run(unattended_session(home))
+                assert worker.wait(timeout=20) == 0
+                assert not (home / "unattended.session").exists()
+                assert not (home / "assistant.session").exists()
+            finally:
+                if worker.poll() is None:
+                    worker.terminate()
+    print(
+        "Verified windowless local file import, immediate reading, recording, reconnect and idle exit."
+    )
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as home:
         smoke(Path(home))
+    unattended_smoke()
