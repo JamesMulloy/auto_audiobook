@@ -88,6 +88,21 @@ export function Assistant({ access }: { access: ReturnType<typeof useAccess> }) 
       prompt:
         "Ask to read my script, then check flagged dialogue in context. Show me your proposed speaker corrections and let me review them in Folio.",
     },
+    {
+      label: "Pronounce names",
+      prompt:
+        "Ask to read my script, then find names that may be tricky to pronounce. Take them one at a time and let me hear two pronunciations before I choose.",
+    },
+    {
+      label: "Choose a scene",
+      prompt:
+        "Ask to read my script, then suggest two short scenes featuring the main cast. Tell me who speaks in each and play the one I pick.",
+    },
+    {
+      label: "Check before export",
+      prompt:
+        "Check my recordings without reading the script. Tell me what would block export, what still needs recording, and what to review. Wait for me before making changes or exporting.",
+    },
   ]
   const [selected, choose] = useState(0)
   const target = book
@@ -127,7 +142,7 @@ export function Assistant({ access }: { access: ReturnType<typeof useAccess> }) 
             <span>{book?.title || "Your library"}</span>
           </div>
           <h2>Start a conversation</h2>
-          <div className="row wrap" role="group" aria-label="Conversation starters">
+          <div className="assistant-starters" role="group" aria-label="Conversation starters">
             {tasks.map(({ label }, i) => (
               <button key={label} className="small" aria-pressed={selected === i} onClick={() => choose(i)}>
                 {label}

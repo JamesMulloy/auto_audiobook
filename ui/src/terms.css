@@ -1,0 +1,33 @@
+.name-finder {
+  overflow: hidden;
+  margin-bottom: 20px;
+  overflow-wrap: anywhere;
+}
+.name-finder > .between {
+  padding: 10px 18px;
+  background: var(--pale);
+}
+.name-finder ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-height: min(42vh, 420px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.name-finder li {
+  padding: 13px 18px;
+  gap: 18px;
+}
+.name-finder li + li {
+  border-top: 1px solid var(--line);
+}
+.name-finder li .row {
+  row-gap: 2px;
+  color: var(--green);
+}
+.name-finder .serif {
+  font-size: 16px;
+  line-height: 1.45;
+  margin: 4px 0;
+}

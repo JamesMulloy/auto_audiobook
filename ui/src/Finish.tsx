@@ -1,5 +1,14 @@
 import { useEffect, useState } from "react"
-import { FileAudio, Flag, FolderOpen, Settings2, ArrowRight, CheckCircle2, Clock3 } from "lucide-react"
+import {
+  FileAudio,
+  Flag,
+  FolderOpen,
+  Settings2,
+  ArrowRight,
+  CheckCircle2,
+  Clock3,
+  ScanLine,
+} from "lucide-react"
 import {
   api,
   useBook,
@@ -9,6 +18,7 @@ import {
   duration,
   estimatedDuration,
   Progress,
+  Modal,
   OpenFolder,
   suggestSpeechCheck,
   qs,
@@ -30,6 +40,157 @@ const formats = [
   ["csv", "CSV", "Script spreadsheet"],
 ]
 type Usage = { ids: string[]; lines: number; chars: number; byProvider: Record<string, SpeechUsage> }
+
+type Checkup = {
+  total: number
+  ready: number
+  unrecorded: number
+  damaged: number
+  locked_damaged: number
+  unavailable: number
+  unknown: number
+  review: number
+  blocked: boolean
+  issues: {
+    line: string
+    chapter: string
+    number: number
+    idx: number
+    speaker: string
+    reason: string
+    blocking: boolean
+  }[]
+}
+
+function RecordingCheckup({ chapter }: { chapter: string }) {
+  const book = useBook()
+  const { navigate } = useApp()
+  const [open, show] = useState(false)
+  const [result, setResult] = useState<Checkup | string>()
+  const [pending, setPending] = useState(false)
+  const close = () => show(false)
+  async function check() {
+    show(true)
+    if (pending) return
+    setPending(true)
+    setResult(undefined)
+    try {
+      setResult(await api<Checkup>("books/" + book.id + "/checkup" + qs({ chapter })))
+    } catch (err) {
+      setResult(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPending(false)
+    }
+  }
+  const report = typeof result === "object" ? result : undefined
+  const summary =
+    report &&
+    (report.blocked
+      ? "Fix these issues before exporting"
+      : report.issues.length
+        ? "Review these lines before exporting"
+        : report.unrecorded
+          ? "Recording needed"
+          : report.total
+            ? "All recordings ready"
+            : "No lines to check")
+  return (
+    <>
+      <div className="between wrap checkup-trigger">
+        <button className="link" onClick={check} aria-haspopup="dialog">
+          <ScanLine /> Check recordings
+        </button>
+        {report && (
+          <button className="link" onClick={() => show(true)}>
+            {report.blocked ? "View blockers" : "View results"} <ArrowRight />
+          </button>
+        )}
+        {pending && !open && <small role="status">Checking recordings…</small>}
+      </div>
+      {open && (
+        <Modal
+          title="Check recordings"
+          subtitle={book.chapters.find((c) => c.id === chapter)?.title || "Entire book"}
+          close={close}
+          wide
+        >
+          {pending && <p role="status">Checking recordings and voices. No audio will be generated.</p>}
+          {typeof result === "string" && <p role="alert">Couldn’t check recordings. {result}</p>}
+          {report && (
+            <>
+              <div className={"checkup-summary" + (report.blocked ? " warning" : "")} role="status">
+                <strong>{summary}</strong>
+                <div>
+                  {n(report.ready)} of {n(report.total)} ready · {n(report.unrecorded)} unrecorded
+                </div>
+                {report.unrecorded > 0 && !report.blocked && (
+                  <div>Record &amp; export creates missing takes.</div>
+                )}
+                {report.damaged > 0 && (
+                  <div>{n(report.damaged)} missing or damaged · Record these lines again.</div>
+                )}
+                {report.locked_damaged > 0 && (
+                  <div>{n(report.locked_damaged)} locked without usable audio · Unlock in Script first.</div>
+                )}
+                {report.unavailable > 0 && (
+                  <div>
+                    {n(report.unavailable)} with unavailable voices · Choose another voice in Voice cast.
+                  </div>
+                )}
+                {report.unknown > 0 && (
+                  <div>{n(report.unknown)} with unknown speakers · Assign a speaker in Script.</div>
+                )}
+                {report.review > 0 && (
+                  <div>{n(report.review)} flagged for review · Check the text and audio in Script.</div>
+                )}
+              </div>
+              {report.issues.length > 0 && (
+                <section>
+                  <strong>{report.issues.length === 50 ? "First 50 issues" : "Lines to check"}</strong>
+                  <ul className="checkup-issues">
+                    {report.issues.map((issue) => (
+                      <li key={issue.line} className="between">
+                        <div className="grow">
+                          <small>
+                            Chapter {issue.number} · Line {issue.idx} · {issue.speaker || "Unknown speaker"}
+                          </small>
+                          <div>
+                            {issue.blocking && <strong className="accent">Blocking · </strong>}
+                            {issue.reason}
+                          </div>
+                        </div>
+                        <button
+                          className="link"
+                          onClick={() => {
+                            sessionStorage.setItem("jump." + book.id, issue.line)
+                            navigate("Script")
+                          }}
+                        >
+                          Open line <ArrowRight />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </>
+          )}
+          <div className="actions wrap">
+            {!!report?.unavailable && (
+              <button className="link push" onClick={() => navigate("Voice cast")}>
+                Voice cast <ArrowRight />
+              </button>
+            )}
+            {!pending && <button onClick={check}>{report ? "Check again" : "Try again"}</button>}
+            <button className="primary" onClick={close}>
+              Close
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  )
+}
 
 function RecordingChecks({
   chapter,
@@ -83,6 +244,7 @@ function RecordingChecks({
 
   return (
     <>
+      <RecordingCheckup chapter={chapter} />
       {unavailable === null && <small>Couldn’t check voice availability.</small>}
       {unavailable && (
         <button className="warning banner" onClick={() => navigate("Voice cast")}>

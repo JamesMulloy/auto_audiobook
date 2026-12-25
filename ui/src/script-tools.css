@@ -1,3 +1,16 @@
+.script-sheet .sheet-footer {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.script-jump.row {
+  gap: 5px;
+  margin-left: auto;
+}
+.script-jump.row input[type="number"] {
+  width: 86px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
 .script-keys {
   display: flex;
   flex-wrap: wrap;

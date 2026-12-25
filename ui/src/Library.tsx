@@ -1,6 +1,7 @@
 import { useRef, useState } from "react"
 import {
   Search,
+  Pin,
   Plus,
   ArrowRight,
   FileUp,
@@ -149,7 +150,11 @@ export function Library() {
         <Loading />
       ) : shelf.length || archived ? (
         <>
-          {shelf.length ? <Shelf books={shelf} /> : <Empty>Archived books will appear here.</Empty>}
+          {shelf.length ? (
+            <Shelf books={shelf} archived={archived} />
+          ) : (
+            <Empty>Archived books will appear here.</Empty>
+          )}
           {!archived && (
             <button className="addmore" disabled={busy} onClick={() => pick.current?.click()}>
               <FileUp />
@@ -231,12 +236,36 @@ function recordingLabel(book: ShelfBook) {
   if (status !== "In progress") return status
   return (Math.floor(progress(book) * 100) || "<1") + "% recorded"
 }
-function Shelf({ books }: { books: ShelfBook[] }) {
+function Shelf({ books, archived }: { books: ShelfBook[]; archived: boolean }) {
   const { open, error } = useApp()
   const search = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState("")
   const [status, setStatus] = useState("")
   const [sort, setSort] = useState("recent")
+  const initialPins = useLoad(async () => {
+    if (archived) return null
+    try {
+      return await api<string[]>("pins")
+    } catch (e) {
+      error(e)
+      return null
+    }
+  }, [archived])
+  const [savedPins, setSavedPins] = useState<string[]>()
+  const [saving, setSaving] = useState(false)
+  if (initialPins === undefined) return <Loading />
+  const pins = new Set(savedPins ?? initialPins)
+  async function togglePin(book: string) {
+    if (saving) return
+    setSaving(true)
+    try {
+      setSavedPins(await api<string[]>("pins", { book, pinned: !pins.has(book) }))
+    } catch (e) {
+      error(e)
+    } finally {
+      setSaving(false)
+    }
+  }
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const shown = books.filter((book) => {
     if (status && status !== recordingStatus(book)) return false
@@ -244,7 +273,9 @@ function Shelf({ books }: { books: ShelfBook[] }) {
     const text = [book.title, book.author, book.series].join(" ").toLowerCase()
     return terms.every((term) => text.includes(term))
   })
-  if (sort !== "recent") {
+  if (sort === "recent") {
+    if (pins.size) shown.sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)))
+  } else {
     shown.sort((a, b) => {
       if (sort === "progress") return progress(b) - progress(a)
       if (sort === "author" || sort === "series") {
@@ -300,21 +331,34 @@ function Shelf({ books }: { books: ShelfBook[] }) {
       </div>
       <div className="shelf">
         {shown.map((b) => (
-          <button key={b.id} className="shelf-card panel" onClick={() => open(b.id).catch(error)}>
-            <Cover book={b} />
-            <div className="grow">
-              <h3>{b.title}</h3>
-              <p title={[b.author, b.series].filter(Boolean).join(" · ")}>
-                {b.author || "Author not set"}
-                {b.series && <> · {b.series}</>}
-              </p>
-              <small>
-                {b.chapters} chapter{b.chapters !== 1 ? "s" : ""} · {recordingLabel(b)}
-              </small>
-              <Progress value={progress(b)} />
-            </div>
-            <ArrowRight />
-          </button>
+          <div key={b.id} className="shelf-item">
+            <button className="shelf-card panel" onClick={() => open(b.id).catch(error)}>
+              <Cover book={b} />
+              <div className="grow">
+                <h3>{b.title}</h3>
+                <p title={[b.author, b.series].filter(Boolean).join(" · ")}>
+                  {b.author || "Author not set"}
+                  {b.series && <> · {b.series}</>}
+                </p>
+                <small>
+                  {b.chapters} chapter{b.chapters !== 1 ? "s" : ""} · {recordingLabel(b)}
+                </small>
+                <Progress value={progress(b)} />
+              </div>
+              <ArrowRight />
+            </button>
+            {initialPins && (
+              <button
+                className={"shelf-pin icon small ghost" + (pins.has(b.id) ? " pinned" : "")}
+                aria-label={(pins.has(b.id) ? "Unpin " : "Pin ") + b.title}
+                title={pins.has(b.id) ? "Unpin book" : "Pin to top in Recently updated"}
+                aria-disabled={saving}
+                onClick={() => togglePin(b.id)}
+              >
+                <Pin fill={pins.has(b.id) ? "currentColor" : "none"} />
+              </button>
+            )}
+          </div>
         ))}
       </div>
       {!shown.length && (

@@ -1,5 +1,5 @@
 ﻿import { useEffect, useRef, useState } from "react"
-import { BookOpen, NotebookPen, Pencil, Plus, Search, Trash2 } from "lucide-react"
+import { BookOpen, Copy, NotebookPen, Pencil, Plus, Search, Trash2 } from "lucide-react"
 import { api, Avatar, Empty, Field, Modal, useApp, useBook, useLoad } from "./core"
 import "./notebook.css"
 
@@ -12,6 +12,20 @@ type Entry = {
   updated: number
 }
 type Draft = Pick<Entry, "title" | "body" | "actor"> & { original?: Entry }
+
+function productionBrief(title: string, entries: Entry[], name: (actor: string) => string) {
+  const groups = new Map<string, string[]>([["", []]])
+  for (const { actor, title, body } of entries) {
+    const group = groups.get(actor) ?? []
+    group.push(`### ${title}\n\n${body}`)
+    groups.set(actor, group)
+  }
+  const sections = [`# ${title} — Production notes`]
+  for (const [actor, notes] of groups) {
+    if (notes.length) sections.push(`## ${name(actor)}`, ...notes)
+  }
+  return sections.join("\n\n")
+}
 
 function changed(original: Entry, notes: Entry[]) {
   const latest = notes.find((item) => item.id === original.id)
@@ -51,7 +65,12 @@ export function Notebook() {
   })
   const [removing, confirm] = useState<Entry>()
   const [saving, setSaving] = useState(false)
+  const [manualCopy, setManualCopy] = useState("")
+  const copyField = useRef<HTMLTextAreaElement>(null)
   const [failure, setFailure] = useState("")
+  useEffect(() => {
+    if (manualCopy) copyField.current?.select()
+  }, [manualCopy])
   useEffect(() => {
     try {
       if (draft) sessionStorage.setItem(draftKey, JSON.stringify(draft))
@@ -78,6 +97,17 @@ export function Notebook() {
   const staleDelete = notes && removing && changed(removing, notes)
   const missingActor = draft?.actor && !actors.has(draft.actor)
   const locked = busy || saving || !ready
+  async function copyNotes() {
+    if (!ready || !visible?.length) return
+    const text = productionBrief(book.title, visible, name)
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      setManualCopy(text)
+      return
+    }
+    note(`Copied ${visible.length} ${visible.length === 1 ? "note" : "notes"} as Markdown.`)
+  }
   function clearFilters() {
     search("")
     filter("*")
@@ -193,9 +223,21 @@ export function Notebook() {
                 <option value={scope}>Former cast member</option>
               )}
             </select>
-            <small role="status">
-              {visible?.length} {visible?.length === 1 ? "note" : "notes"}
-            </small>
+            <div className="row notebook-copy">
+              <small role="status" id="notebook-count">
+                {visible?.length} of {notes.length} {notes.length === 1 ? "note" : "notes"} shown
+              </small>
+              <button
+                type="button"
+                className="small"
+                aria-describedby="notebook-count"
+                title="Copy the notes shown as Markdown, grouped by cast member"
+                disabled={!ready || !visible?.length}
+                onClick={copyNotes}
+              >
+                <Copy /> Copy notes
+              </button>
+            </div>
           </div>
           {visible?.length ? (
             <div className="notebook-grid">
@@ -220,6 +262,27 @@ export function Notebook() {
             </Empty>
           )}
         </>
+      )}
+      {manualCopy && (
+        <Modal
+          title="Copy notes as Markdown"
+          subtitle="Clipboard access is unavailable. Select the text and use your device’s Copy command."
+          close={() => setManualCopy("")}
+          wide
+        >
+          <textarea
+            ref={copyField}
+            readOnly
+            aria-label="Production notes in Markdown"
+            rows={12}
+            value={manualCopy}
+          />
+          <div className="actions">
+            <button type="button" onClick={() => setManualCopy("")}>
+              Done
+            </button>
+          </div>
+        </Modal>
       )}
       {draft && (
         <Modal title={draft.original ? "Edit note" : "Add note"} close={close} wide>

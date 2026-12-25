@@ -18,6 +18,7 @@
   gap: 16px;
 }
 .assistant-start {
+  container-type: inline-size;
   background: linear-gradient(110deg, #f1f7ef, #fcfcf8);
   border-color: #cdded3;
 }
@@ -33,12 +34,27 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.assistant-starters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.assistant-starters button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 470px) {
+  .assistant-starters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .assistant-start [aria-pressed="true"] {
   background: #dbede2;
   color: var(--green);
   border-color: #92bfad;
 }
 .assistant-prompt {
+  overflow-wrap: anywhere;
   padding: 4px 20px;
   border-left: 3px solid #d59069;
   font: 460 clamp(17px, 1.65vw, 21px)/1.5 var(--serif);

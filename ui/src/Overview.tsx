@@ -187,19 +187,24 @@ export function Overview() {
             )}
           </div>
           <div className="between wrap">
-            <button
-              className="samplePlay"
-              disabled={disabled || !selected}
-              onClick={() => {
-                setSampling(true)
-                record(chapter, 6)
-                  .catch(error)
-                  .finally(() => setSampling(false))
-              }}
-            >
-              {reading ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}
-              {reading ? "Recording sample…" : "Play sample"}
-            </button>
+            <div className="row wrap sampleActions">
+              <button
+                className="samplePlay"
+                disabled={disabled || !selected}
+                onClick={() => {
+                  setSampling(true)
+                  record(chapter, 6)
+                    .catch(error)
+                    .finally(() => setSampling(false))
+                }}
+              >
+                {reading ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}
+                {reading ? "Recording sample…" : "Play sample"}
+              </button>
+              <button className="link" disabled={disabled} onClick={() => show("scenes")}>
+                Choose scene
+              </button>
+            </div>
             <button className="link" onClick={() => navigate("Voice cast")}>
               {!book.solo && characters.length
                 ? "Edit " + n(characters.length) + (characters.length === 1 ? " character" : " characters")
@@ -270,6 +275,7 @@ export function Overview() {
         <ChapterList key={book.id} searchRef={chapterSearch} total={total} disabled={disabled || !selected} />
       )}
       {dialog === "details" && <BookSettings close={() => show("")} />}
+      {dialog === "scenes" && <ScenePicker key={book.id} close={() => show("")} />}
       {dialog === "audition" && (
         <BlindAudition
           initialText={sample}
@@ -296,6 +302,71 @@ export function Overview() {
         </Modal>
       )}
     </div>
+  )
+}
+
+type Scene = {
+  first_line: string
+  chapter: string
+  number: number
+  idx: number
+  count: number
+  speakers: string[]
+  excerpt: string
+  reason: string
+}
+
+function ScenePicker({ close }: { close: () => void }) {
+  const book = useBook()
+  const { run, busy } = useApp()
+  const highlights = useLoad(
+    () => api<{ scenes: Scene[] }>("books/" + book.id + "/highlights").catch(() => null),
+    [book.id],
+  )
+
+  async function play(scene: Scene) {
+    close()
+    await run({ kind: "scene", book: book.id, line: scene.first_line, limit: scene.count })
+  }
+
+  return (
+    <Modal title="Choose a scene" wide close={close}>
+      {highlights === undefined ? (
+        <p className="row" role="status">
+          <LoaderCircle className="spin" /> Finding scenes…
+        </p>
+      ) : highlights === null ? (
+        <p role="alert">Couldn’t load scenes. Close this window and try again.</p>
+      ) : !highlights.scenes.length ? (
+        <p role="status">No scenes to recommend yet. Try Play sample to hear the opening.</p>
+      ) : (
+        highlights.scenes.slice(0, 3).map((scene) => (
+          <article className="sceneChoice" key={scene.first_line}>
+            <div className="between wrap">
+              <div>
+                <strong>
+                  {book.chapters.find((chapter) => chapter.id === scene.chapter)?.title ||
+                    "Chapter " + n(scene.number)}
+                </strong>
+                <small>
+                  {n(scene.count)} {scene.count === 1 ? "line" : "lines"}
+                </small>
+              </div>
+              <button className="small" disabled={busy} onClick={() => play(scene)}>
+                <Play fill="currentColor" /> Play scene
+              </button>
+            </div>
+            <p>{scene.excerpt}</p>
+            {!!scene.speakers.length && (
+              <small className="row">
+                <UsersRound /> {scene.speakers.join(", ")}
+              </small>
+            )}
+            <small>{scene.reason}</small>
+          </article>
+        ))
+      )}
+    </Modal>
   )
 }
 

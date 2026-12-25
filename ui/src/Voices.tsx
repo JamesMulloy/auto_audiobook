@@ -14,8 +14,12 @@ import {
   Headphones,
   ChevronLeft,
   ChevronRight,
+  RefreshCw,
+  BookSearch,
 } from "lucide-react"
+import "./terms.css"
 import { BlindAudition } from "./Audition"
+import { CastTransfer } from "./CastTransfer"
 import {
   api,
   useApp,
@@ -126,6 +130,7 @@ export function Cast() {
           </p>
         </div>
         <div className="row">
+          <CastTransfer />
           <button onClick={() => batchMode(true)}>Recast all</button>
           <button
             className="primary"
@@ -858,10 +863,116 @@ function CreateVoice({ design, close }: { design: boolean; close: () => void }) 
   )
 }
 
+type TermPage = {
+  total: number
+  next_offset: number | null
+  terms: { word: string; count: number; reason: string; example: string; chapter: string; line: string }[]
+}
+
+function NameFinder({ choose }: { choose: (word: string) => void }) {
+  const book = useBook()
+  const { revision } = useApp()
+  const [offsets, move] = useState([0])
+  const [result, show] = useState<TermPage | Error>()
+  const offset = offsets.at(-1)!
+  useEffect(() => {
+    let ignore = false
+    show(undefined)
+    api<TermPage>("books/" + book.id + "/terms" + qs({ offset })).then(
+      (result) => {
+        if (ignore) return
+        if (offset && !result.terms.length) move([0])
+        else show(result)
+      },
+      (reason) => {
+        if (!ignore) show(reason instanceof Error ? reason : new Error(String(reason)))
+      },
+    )
+    return () => {
+      ignore = true
+    }
+  }, [book.id, revision, offsets])
+  const page = result instanceof Error ? undefined : result
+  const next = page?.next_offset
+  const titles = new Map(book.chapters.map((chapter) => [chapter.id, chapter.title]))
+  return (
+    <section className="panel name-finder" aria-label="Names to check">
+      <div className="between wrap">
+        <div className="row wrap">
+          <strong>Names to check</strong>
+          <small role="status">
+            {!result && "Looking through this book…"}
+            {page &&
+              (page.total
+                ? `${n(offset + 1)}–${n(offset + page.terms.length)} of ${n(page.total)}`
+                : "No new names found.")}
+          </small>
+        </div>
+        <div className="row">
+          <button className="small link" disabled={!result} onClick={() => move([0])}>
+            <RefreshCw /> Refresh
+          </button>
+          <button
+            className="small icon"
+            aria-label="Previous names"
+            disabled={!offset || !page}
+            onClick={() => move(offsets.slice(0, -1))}
+          >
+            <ChevronLeft />
+          </button>
+          <button
+            className="small icon"
+            aria-label="Next names"
+            disabled={next == null}
+            onClick={() => next != null && move([...offsets, next])}
+          >
+            <ChevronRight />
+          </button>
+        </div>
+      </div>
+      {result instanceof Error && (
+        <div className="between well">
+          <p role="alert">Couldn’t load names. {result.message}</p>
+          <button className="small" onClick={() => move([...offsets])}>
+            Try again
+          </button>
+        </div>
+      )}
+      {!!page?.terms.length && (
+        <ul>
+          {page.terms.map(({ word, count, reason, example, chapter }) => (
+            <li key={word} className="between">
+              <div className="grow">
+                <div className="row wrap">
+                  <strong>{word}</strong>
+                  <small>
+                    {n(count)} {count === 1 ? "mention" : "mentions"} without a rule
+                    {reason && " · " + reason}
+                  </small>
+                </div>
+                <p className="serif">{example}</p>
+                {titles.get(chapter) && <small>{titles.get(chapter)}</small>}
+              </div>
+              <button
+                className="small"
+                aria-label={"Add pronunciation for " + word}
+                onClick={() => choose(word)}
+              >
+                <Plus /> Add
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 export function Words() {
   const book = useBook(),
     { revision, error, refresh, note, busy } = useApp()
   const [active, set] = useState<Partial<Word>>(),
+    [finding, findNames] = useState(false),
     [q, filter] = useState("")
   const suggestions = useLoad(
     () => api<{ word: string; count: number }[]>("books/" + book.id + "/vocabulary"),
@@ -881,11 +992,17 @@ export function Words() {
           <h1>Pronunciations</h1>
           <p>Change how a word sounds while keeping the script and captions intact.</p>
         </div>
-        <button className="primary" onClick={() => set({})}>
-          <Plus />
-          Add word
-        </button>
+        <div className="row">
+          <button aria-expanded={finding} onClick={() => findNames(!finding)}>
+            <BookSearch /> Find names
+          </button>
+          <button className="primary" onClick={() => set({})}>
+            <Plus />
+            Add word
+          </button>
+        </div>
       </header>
+      {finding && <NameFinder choose={(word) => set({ word })} />}
       <div className="between view-header">
         <label className="search">
           <Search />

@@ -320,15 +320,7 @@ function App() {
       }
       let estimate = ""
       let byProvider: Record<string, SpeechUsage> | undefined
-      if (data.kind === "preview" && ids.length && typeof data.text === "string") {
-        byProvider = {
-          [ids[0]]: {
-            chars: Array.from(data.text).length,
-            bytes: new TextEncoder().encode(data.text).length,
-          },
-        }
-      }
-      if (ids.length && ["record", "export", "retake", "analyze"].includes(data.kind)) {
+      if (ids.length && ["record", "export", "retake", "analyze", "scene", "preview"].includes(data.kind)) {
         const plan = await api<{
           ids: string[]
           lines: number
@@ -551,19 +543,19 @@ function App() {
             <div className="taskbar" role="region" aria-label="Voice samples from chat">
               <Headphones />
               <div className="grow">
-                <strong>Voice samples</strong>
+                <strong>{job.clips[0]?.spoken_as ? "Pronunciation samples" : "Voice samples"}</strong>
                 <small>Tell your assistant which you prefer.</small>
               </div>
               <div className="row wrap chatSamples">
-                {job.clips.map(({ voice, audio }, index) => {
+                {job.clips.map(({ voice, audio, spoken_as }, index) => {
                   const v = setup.voices.find((v) => v.id === voice)
-                  const label = "ABCD"[index] + " · " + (v?.name || voice)
+                  const label = "ABCD"[index] + " · " + (spoken_as || v?.name || voice)
                   const current = clip?.audio === audio
                   return (
                     <button
                       className={"small" + (current ? " primary" : "")}
-                      key={voice}
-                      title={v ? v.name + " · " + engine(v.engine) : voice}
+                      key={index}
+                      title={spoken_as || (v ? v.name + " · " + engine(v.engine) : voice)}
                       onClick={() =>
                         current
                           ? pause(!paused)

@@ -45,17 +45,52 @@ import { WordForm } from "./Voices"
 import "./script-tools.css"
 const size = 60
 const pageStart = (position: number) => Math.floor(position / size) * size
+type Jump = { index: number; offset: number; id?: string }
+const staleLine = "This line is no longer available. Search the script to find the passage."
+
 export function Script() {
+  const book = useBook()
+  const { error } = useApp()
+  const key = "jump." + book.id
+  const [id] = useState(() => sessionStorage.getItem(key))
+  const [jump, setJump] = useState<Jump | null>()
+  useEffect(() => {
+    if (!id) return
+    sessionStorage.removeItem(key)
+    sessionStorage.removeItem("review." + book.id)
+    let cancelled = false
+    api<{ chapter: string; offset: number }>("books/" + book.id + "/locate/" + encodeURIComponent(id))
+      .then(({ chapter, offset }) => {
+        if (cancelled) return
+        const index = book.chapters.findIndex((item) => item.id === chapter)
+        if (index < 0 || !Number.isSafeInteger(offset) || offset < 0) throw new Error(staleLine)
+        setJump({ index, offset, id })
+      })
+      .catch((reason) => {
+        if (cancelled) return
+        error(reason)
+        setJump(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [id, key])
+  if (id && jump === undefined) return <Loading />
+  return <ScriptSheet jump={jump} />
+}
+
+function ScriptSheet({ jump }: { jump?: Jump | null }) {
   const book = useBook(),
     { navigate, revision, busy, playing, following, run, play, error, stop } = useApp()
   const key = "chapter." + book.id
-  const [index, setIndex] = useState(() =>
-      Math.min(book.chapters.length - 1, Number(sessionStorage.getItem(key) || 0)),
+  const [index, setIndex] = useState(
+      () => jump?.index ?? Math.min(book.chapters.length - 1, Number(sessionStorage.getItem(key) || 0)),
     ),
     [search, setSearch] = useState(""),
     [query, setQuery] = useState(""),
     [flagged, flags] = useState(() => !!sessionStorage.getItem("review." + book.id)),
-    [offset, skip] = useState(0)
+    [offset, skip] = useState(pageStart(jump?.offset ?? 0)),
+    [target, setTarget] = useState(jump)
   const [editor, edit] = useState<{ line: Line; path: string; row: number } | null>(null),
     [modal, set] = useState(""),
     [actor, filter] = useState("")
@@ -90,6 +125,23 @@ export function Script() {
     pendingFocus = useRef<{ path: string; row: number; id?: string } | null>(null)
   const row = lines?.items.findIndex((item) => item.id === line?.id) ?? -1
   const position = offset + row
+  useEffect(() => {
+    if (!target) return
+    if (wide || search.trim() || index !== target.index || offset !== pageStart(target.offset)) {
+      setTarget(null)
+      return
+    }
+    if (!lines) return
+    setTarget(null)
+    const row = target.offset - offset
+    const item = lines.items[row]
+    if (!item || (target.id && item.id !== target.id)) {
+      error(staleLine)
+      return
+    }
+    focusRow(row)
+    edit({ line: item, path, row })
+  }, [target, lines, wide, search, index, offset, path])
   useEffect(() => {
     if (table.current) table.current.scrollTop = 0
     if (pendingFocus.current?.path !== path) pendingFocus.current = null
@@ -130,7 +182,7 @@ export function Script() {
         ?.scrollIntoView({ block: "nearest", behavior: "smooth" })
   }, [playing, lines])
   useEffect(() => {
-    if (!wide && !line && following?.chapter === chapter.id && following.idx) {
+    if (!wide && !line && !target && following?.chapter === chapter.id && following.idx) {
       skip(pageStart(following.idx - 1))
     }
   }, [following, chapter.id, wide])
@@ -452,6 +504,32 @@ export function Script() {
               <kbd>/</kbd> Search
             </span>
           </small>
+          {!wide && !search.trim() && chapter.total > 0 && (
+            <form
+              className="script-jump row"
+              key={chapter.id}
+              onSubmit={(event) => {
+                event.preventDefault()
+                const offset = Number(new FormData(event.currentTarget).get("line")) - 1
+                setTarget({ index, offset })
+                skip(pageStart(offset))
+                event.currentTarget.reset()
+              }}
+            >
+              <input
+                type="number"
+                name="line"
+                min={1}
+                max={chapter.total}
+                required
+                aria-label="Line number in current chapter"
+                placeholder="Line #"
+              />
+              <button className="small" aria-label="Go to line" title="Go to line">
+                Go
+              </button>
+            </form>
+          )}
           {lines && lines.total > size && (
             <div className="row">
               <button

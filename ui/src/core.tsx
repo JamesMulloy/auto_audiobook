@@ -203,7 +203,7 @@ export type Job = {
   review?: boolean
   assistant?: boolean
   assistantRevision?: number
-  clips?: { voice: string; audio: string }[]
+  clips?: { voice: string; audio: string; spoken_as?: string }[]
   scene?: { audio: string; seconds: number }
   approval?: Approval
 }

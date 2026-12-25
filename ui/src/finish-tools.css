@@ -19,6 +19,33 @@
 .export-usage .speech-rate {
   font-size: 13px;
 }
+.checkup-trigger {
+  margin-inline: -6px;
+}
+.checkup-summary {
+  display: grid;
+  gap: 4px;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: var(--pale);
+}
+.checkup-summary.warning {
+  background: #fcf0d9;
+}
+.checkup-issues {
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 36vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.checkup-issues li {
+  border-top: 1px solid var(--line);
+  padding-block: 10px;
+}
+.checkup-issues button {
+  flex-shrink: 0;
+}
 @media (min-width: 900px) and (max-width: 990px) {
   .content.export {
     padding-top: 20px;

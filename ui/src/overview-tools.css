@@ -1,3 +1,31 @@
+.sampleActions {
+  column-gap: 16px;
+}
+.sceneChoice {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.sceneChoice + .sceneChoice {
+  padding-top: 17px;
+  border-top: 1px solid var(--line);
+}
+.sceneChoice .between > div {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.sceneChoice strong {
+  display: block;
+  color: var(--green);
+}
+.sceneChoice p {
+  font: 17px/1.45 var(--serif);
+  color: var(--ink);
+  white-space: pre-line;
+}
+.sceneChoice small.row {
+  gap: 6px;
+}
 .chapterList {
   margin-top: 18px;
   padding: clamp(16px, 3vw, 30px);

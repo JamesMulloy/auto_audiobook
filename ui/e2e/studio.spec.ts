@@ -109,6 +109,36 @@ test("a shared book supports casting notes, reviewed corrections and immediate r
   await expect(page.getByText("Pause between scenes.")).toHaveCount(0)
 })
 
+test("chat auditions two spellings without changing the book or requiring script access", async ({
+  page,
+  folio,
+  request,
+}) => {
+  await page.setViewportSize({ width: 900, height: 640 })
+  await folio.open(page)
+  const chat = connect(request, folio)
+  await page.getByRole("button", { name: "Try the sample" }).click()
+  await expect(page.getByRole("button", { name: "Overview" })).toBeVisible()
+  const book = (await chat("list_books")).books[0].id
+  const before = await chat("describe_book", { book })
+  expect(before.text_access).toBe(false)
+  await chat("preview_pronunciations", {
+    book,
+    word: "Greyhaven",
+    spellings: ["Gray hay ven", "Gree hav en"],
+    text: "All aboard for Greyhaven.",
+  })
+  const bar = page.getByRole("region", { name: "Voice samples from chat" })
+  await expect(bar).toContainText("Pronunciation samples", { timeout: 20000 })
+  await bar.getByRole("button", { name: "A · Gray hay ven" }).click()
+  await expect(page.locator(".player")).toContainText("Gray hay ven")
+  await bar.getByRole("button", { name: "B · Gree hav en" }).click()
+  await expect(page.locator(".player")).toContainText("Gree hav en")
+  await bar.getByRole("button", { name: "Dismiss voice samples" }).click()
+  await expect(bar).toBeHidden()
+  expect(await chat("describe_book", { book })).toEqual(before)
+})
+
 test("chat imports require desktop approval and the open book follows casting and export", async ({
   page,
   folio,

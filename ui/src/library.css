@@ -1,3 +1,19 @@
+.shelf-item {
+  position: relative;
+  min-width: 0;
+  display: grid;
+}
+.shelf-item .shelf-pin {
+  position: absolute;
+  top: 12px;
+  right: 17px;
+  color: var(--muted);
+}
+.shelf-item .shelf-pin.pinned,
+.shelf-item .shelf-pin:hover {
+  color: var(--green);
+  background: var(--pale);
+}
 .shelf-tools {
   display: flex;
   flex-wrap: wrap;

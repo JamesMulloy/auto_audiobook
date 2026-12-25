@@ -17,8 +17,9 @@
   flex: 1 1 200px;
   max-width: 370px;
 }
-.notebook-tools small {
+.notebook-copy {
   margin-left: auto;
+  flex-wrap: wrap;
 }
 .notebook-grid {
   display: grid;

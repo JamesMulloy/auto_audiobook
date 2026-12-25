@@ -1477,6 +1477,9 @@ textarea.serif {
   max-width: 60%;
   justify-content: flex-end;
 }
+.chatSamples button {
+  max-width: 100%;
+}
 .chatSamples button span {
   color: inherit;
   overflow: hidden;
