@@ -1,18 +1,29 @@
 """Whole-word, longest-first matching for dictionaries of thousands of entries."""
 
+from unicodedata import category, normalize
+
 import ahocorasick
 
 
 def _fold(text):
-    result = text.lower()
-    # Preserve offsets when a character expands during Unicode lowercasing.
-    if len(result) == len(text):
-        return result
-    return "".join(char.lower()[0] for char in text)
+    return normalize("NFD", normalize("NFD", text).casefold()).replace("’", "'")
+
+
+def _boundaries(text, folded):
+    # Decomposition and case folding can expand a character but never shrink it.
+    # Leave interior positions unmapped so a match cannot replace half of ß or é.
+    if len(text) == len(folded):
+        return range(len(text) + 1)
+    offsets = [None] * (len(folded) + 1)
+    offsets[0] = pos = 0
+    for end, char in enumerate(text, 1):
+        pos += 1 if char.isascii() else len(_fold(char))
+        offsets[pos] = end
+    return offsets
 
 
 def _word(char):
-    return char.isalnum() or char == "_"
+    return char.isalnum() or char == "_" or category(char).startswith("M")
 
 
 class Lexicon:
@@ -32,16 +43,20 @@ class Lexicon:
         text = line["text"]
         if not self.index:
             return
-        for end, (length, variants) in self.index.iter(_fold(text)):
-            start = end + 1 - length
-            if start > 0 and _word(text[start - 1]) or end + 1 < len(text) and _word(text[end + 1]):
+        folded = _fold(text)
+        offsets = _boundaries(text, folded)
+        for last, (length, variants) in self.index.iter(folded):
+            start, end = offsets[last + 1 - length], offsets[last + 1]
+            if start is None or end is None:
+                continue
+            if start > 0 and _word(text[start - 1]) or end < len(text) and _word(text[end]):
                 continue
             for entry in variants:
                 if entry.get("actor") and entry["actor"] != line.get("speaker"):
                     continue
                 if entry.get("line") and entry["line"] != line.get("id"):
                     continue
-                yield (start, end + 1, entry)
+                yield (start, end, entry)
                 break
 
     def apply(self, line, mesmer):

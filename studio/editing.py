@@ -1,7 +1,8 @@
 """Editorial changes invalidate only recordings that depend on them."""
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
+from itertools import chain
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -20,6 +21,7 @@ from .db import (
     touch,
     uid,
 )
+from .pronunciation import Lexicon, _fold
 
 
 class BookDetails(BaseModel):
@@ -309,7 +311,22 @@ class Word(BaseModel):
     line: str = ""
 
 
-def affected(con, w):
+def _uses_rule(lex, line, changed_ids):
+    # Follow Lexicon.apply's longest-first choice for overlapping phrases.
+    offset = 0
+    for start, end, entry in sorted(lex.matches(line), key=lambda span: (span[0], -span[1])):
+        if start < offset:
+            continue
+        if entry["id"] in changed_ids:
+            return True
+        offset = end
+    return False
+
+
+def affected(con, w, changed_ids=None):
+    """Check the winning rules after a save or immediately before a deletion."""
+    if changed_ids is None:
+        changed_ids = {w["id"]}
     condition = "1"
     args = []
     if w["scope"] == "series":
@@ -318,42 +335,25 @@ def affected(con, w):
     elif w["scope"] != "global":
         condition = "id=?"
         args = [w["owner"]]
-    for b in rows(con, "SELECT id FROM books WHERE " + condition, *args):
-        candidates = rows(
-            con,
-            """SELECT l.id,l.text FROM lines l JOIN chapters c ON c.id=l.chapter
+    for book in rows(con, "SELECT id,series FROM books WHERE " + condition, *args):
+        candidates = con.execute(
+            """SELECT l.id,l.text,l.speaker FROM lines l JOIN chapters c ON c.id=l.chapter
             WHERE c.book=? AND l.locked=0 AND l.audio<>'' AND (?='' OR l.speaker=?) AND (?='' OR l.id=?)""",
-            b["id"],
-            w["actor"],
-            w["actor"],
-            w["line"],
-            w["line"],
+            (book["id"], w["actor"], w["actor"], w["line"], w["line"]),
         )
-        rx = re.compile(r"(?<!\w)" + re.escape(w["word"]) + r"(?!\w)", re.I)
-        con.executemany(
-            "UPDATE lines SET audio='',seconds=0,issue='' WHERE id=?",
-            ((line["id"],) for line in candidates if rx.search(line["text"])),
-        )
+        first = candidates.fetchone()
+        if first is None:
+            continue
+        lex = Lexicon(dictionary(con, book))
+        ids = [
+            (line["id"],)
+            for line in chain((first,), candidates)
+            if _uses_rule(lex, dict(line), changed_ids)
+        ]
+        con.executemany("UPDATE lines SET audio='',seconds=0,issue='' WHERE id=?", ids)
 
 
-def bulk_words(con, book, entries):
-    from .pronunciation import Lexicon
-
-    changed = [w for w in entries if save_word(con, book, w, bulk=True)]
-    if not changed:
-        return
-    lex = Lexicon([{"word": w.word.strip()} for w in changed])
-    recordings = con.execute(
-        """SELECT l.id,l.text FROM lines l JOIN chapters c ON c.id=l.chapter
-          WHERE c.book=? AND l.locked=0 AND l.audio<>''""",
-        (book,),
-    )
-    affected_ids = [(line["id"],) for line in recordings if next(lex.matches(line), None)]
-    con.executemany("UPDATE lines SET audio='',seconds=0,issue='' WHERE id=?", affected_ids)
-    touch(con, book)
-
-
-def save_word(con, book, w, bulk=False):
+def _word_item(con, book, w):
     item = w.model_dump()
     for key in ("word", "ipa", "fallback"):
         item[key] = item[key].strip()
@@ -367,7 +367,8 @@ def save_word(con, book, w, bulk=False):
     if w.scope == "global":
         item["owner"] = ""
     if w.scope == "actor":
-        one(con, "SELECT id FROM actors WHERE name=? AND book=?", w.actor, book)
+        actor = one(con, "SELECT name FROM actors WHERE name=? AND book=?", w.actor, book)
+        item["actor"] = actor["name"]
     else:
         item["actor"] = ""
     if w.scope == "line":
@@ -379,26 +380,58 @@ def save_word(con, book, w, bulk=False):
         )
     else:
         item["line"] = ""
-    if con.execute(
-        "SELECT 1 FROM words WHERE scope=:scope AND owner=:owner COLLATE NOCASE AND word=:word COLLATE NOCASE AND actor=:actor AND line=:line AND ipa=:ipa AND fallback=:fallback",
-        item,
-    ).fetchone():
-        return False
-    con.execute(
-        "DELETE FROM words WHERE scope=:scope AND owner=:owner COLLATE NOCASE AND word=:word COLLATE NOCASE AND actor=:actor AND line=:line",
-        item,
-    )
-    add(con, "words", dict(id=uid(), **item))
-    if not bulk:
-        affected(con, item)
+    return item
+
+
+def _save_group(con, items):
+    # Load each target once. SQLite NOCASE only handles ASCII word spellings.
+    target = next(iter(items.values()))
+    owner = "owner=:owner COLLATE NOCASE" if target["scope"] == "series" else "owner=:owner"
+    existing = defaultdict(list)
+    for row in con.execute(
+        f"SELECT * FROM words WHERE scope=:scope AND {owner} AND actor=:actor AND line=:line",
+        target,
+    ):
+        key = _fold(row["word"])
+        if key in items:
+            existing[key].append(row)
+
+    changed = set()
+    for key, item in items.items():
+        previous = existing.get(key, [])
+        if len(previous) == 1 and all(previous[0][k] == item[k] for k in ("ipa", "fallback")):
+            continue
+        con.executemany("DELETE FROM words WHERE id=?", ((row["id"],) for row in previous))
+        rule_id = uid()
+        add(con, "words", dict(id=rule_id, **item))
+        changed.add(rule_id)
+    if changed:
+        affected(con, target, changed)
+    return bool(changed)
+
+
+def bulk_words(con, book, entries):
+    groups = defaultdict(dict)
+    for w in entries:
+        item = _word_item(con, book, w)
+        target = (item["scope"], item["owner"], item["actor"], item["line"])
+        groups[target][_fold(item["word"])] = item
+    changed = False
+    for items in groups.values():
+        changed |= _save_group(con, items)
+    if changed:
         touch(con, book)
-    return True
+    return changed
+
+
+def save_word(con, book, w):
+    return bulk_words(con, book, [w])
 
 
 def vocabulary(book):
     with db() as con:
         data = one(con, "SELECT * FROM books WHERE id=?", book)
-        known = {w["word"].casefold() for w in dictionary(con, data)}
+        known = {_fold(w["word"]) for w in dictionary(con, data)}
         candidates = Counter()
         for line in con.execute("SELECT source FROM chapters WHERE book=?", (book,)):
             candidates.update(
@@ -410,5 +443,5 @@ def vocabulary(book):
         return [
             dict(word=w, count=n)
             for w, n in candidates.most_common(250)
-            if w.casefold() not in known | ignore
+            if _fold(w) not in known | ignore
         ][:60]
