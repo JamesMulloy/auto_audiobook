@@ -125,7 +125,7 @@ def test_switching_engines_releases_gpu_and_preserves_reference(models, monkeypa
         engines.synthesize("breeze:hollis", "Bonjour.", models / "line.wav", language="French")
 
 
-def test_preview_measures_playback_without_mutating_the_cached_take(models, monkeypatch):
+def test_preview_measures_playback_without_mutating_the_cached_take(backend, models, monkeypatch):
     ref = models / "narrators/hollis.wav"
     ref.parent.mkdir()
     ref.touch()

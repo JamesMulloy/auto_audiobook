@@ -523,6 +523,10 @@ class Action(BaseModel):
 
 @app.post("/api/usage")
 def usage(data: Action):
+    return estimate_usage(data)
+
+
+def estimate_usage(data: Action, check=None):
     """Estimate work locally before asking to send text. The worker checks consent again."""
     with db() as con:
         if data.kind == "analyze":
@@ -563,18 +567,28 @@ def usage(data: Action):
                 data.limit or -1,
             ),
         )
-        by_provider = {}
-        pending = 0
-        for line in selected:
-            if line["locked"] or line["kind"] == "silence" or not line["voice"].startswith("external:"):
+        return speech_usage(selected, retake=data.kind == "retake", check=check)
+
+
+def speech_usage(selected, *, retake=False, check=None):
+    by_provider = {}
+    cached = {}
+    pending = 0
+    for line in selected:
+        if check:
+            check()
+        if line["locked"] or line["kind"] == "silence" or not line["voice"].startswith("external:"):
+            continue
+        if not retake and (name := line["audio"]):
+            if name not in cached:
+                cached[name] = audio.take_duration(name) is not None
+            if cached[name]:
                 continue
-            if data.kind != "retake" and line["audio"] and (MEDIA / line["audio"]).is_file():
-                continue
-            pid = line["voice"].split(":", 2)[1]
-            totals = by_provider.setdefault(pid, {"chars": 0, "bytes": 0})
-            totals["chars"] += line["chars"]
-            totals["bytes"] += line["bytes"]
-            pending += 1
+        pid = line["voice"].split(":", 2)[1]
+        totals = by_provider.setdefault(pid, {"chars": 0, "bytes": 0})
+        totals["chars"] += line["chars"]
+        totals["bytes"] += line["bytes"]
+        pending += 1
     return dict(
         ids=sorted(by_provider),
         lines=pending,

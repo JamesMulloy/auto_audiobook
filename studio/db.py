@@ -94,6 +94,7 @@ def init():
         CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY, settings TEXT, secret TEXT);
         CREATE TABLE IF NOT EXISTS exports(id TEXT PRIMARY KEY, book TEXT, name TEXT, time REAL, path TEXT, files TEXT);
         CREATE TABLE IF NOT EXISTS audits(line TEXT REFERENCES lines ON DELETE CASCADE, audio TEXT, PRIMARY KEY(line,audio));
+        CREATE INDEX IF NOT EXISTS audits_audio ON audits(audio);
         CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY,value TEXT);
         """)
         if (

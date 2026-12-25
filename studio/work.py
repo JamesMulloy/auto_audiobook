@@ -237,6 +237,7 @@ def perform(action, job):
             "The sun was just rising over the hills.",
             action.confirmed,
             fresh=True,
+            check=job.check,
         )
     if action.kind == "design":
         if not action.name.strip() or not action.description.strip() or not action.text.strip():
@@ -265,6 +266,7 @@ def perform(action, job):
             action.rate,
             action.direction,
             audition=action.audition,
+            check=job.check,
         )
     if not info:
         raise ValueError("Open a book first.")

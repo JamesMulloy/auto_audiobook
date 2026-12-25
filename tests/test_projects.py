@@ -3,12 +3,19 @@
 import io
 import json
 import time
+import wave
 from pathlib import Path
 
 import pytest
 
 from studio import audio, db, editing, engines, providers, work
 from studio.pronunciation import Lexicon
+
+
+def saved_take(name):
+    with wave.open(str(db.MEDIA / name), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", ""))
+        wav.writeframes(b"\x00\x10" * 33600)
 
 
 def book(series="The sea"):
@@ -131,7 +138,7 @@ def test_stop_resume_and_audit(backend, monkeypatch):
     def perform(voice, text, *a, **kwargs):
         attempts.append(text)
         key = db.uid() + ".wav"
-        (db.MEDIA / key).touch()
+        saved_take(key)
         return key, 1.4
 
     monkeypatch.setattr(audio, "speak", perform)
@@ -219,7 +226,7 @@ def test_usage_counts_unicode_per_connection_and_skips_finished_takes(backend):
         con.execute("UPDATE lines SET audio='saved.wav' WHERE idx=1")
         con.execute("UPDATE lines SET audio='missing.wav' WHERE idx=2")
         con.execute("UPDATE lines SET kind='silence' WHERE idx=3")
-    (db.MEDIA / "saved.wav").touch()
+    saved_take("saved.wav")
     assert backend.usage(export)["byProvider"] == {"actor": dict(chars=3, bytes=10)}
     assert backend.usage(backend.Action(kind="record", book=bid, limit=1))["byProvider"] == {}
     retake = backend.Action(kind="retake", book=bid, line=a["id"])
@@ -242,7 +249,7 @@ def test_whisper_warning_pauses_export_and_approval_keeps_the_take(backend, monk
     bid = book()
     with db.db() as con:
         con.execute("UPDATE lines SET audio='same.wav',seconds=4")
-    (db.MEDIA / "same.wav").touch()
+    saved_take("same.wav")
     monkeypatch.setattr(
         engines, "audit", lambda text, path: "Listen again" if text.startswith("The") else ""
     )
@@ -358,7 +365,7 @@ def test_solo_uses_narrator_for_provider_estimates_and_consent_even_without_narr
     with db.db() as con:
         con.execute("UPDATE lines SET speaker='Tess', locked=(idx=3)")
         con.execute("UPDATE lines SET audio='locked.wav' WHERE locked=1")
-    (db.MEDIA / "locked.wav").touch()
+    saved_take("locked.wav")
     data = backend.Action(kind="record", book=bid, confirmed=["actor"])
     assert backend.usage(data)["ids"] == ["actor"]
     editing.set_solo(bid, True)
