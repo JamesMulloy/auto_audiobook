@@ -7,6 +7,7 @@ import html
 import json
 import re
 import tempfile
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 from .export_audio import Progress, encode, ms, timeline
@@ -25,6 +26,69 @@ def _timestamp(value: int, vtt: bool) -> str:
     return f"{hours:02}:{minutes:02}:{seconds:02}{separator}{millis:03}"
 
 
+_CAPTION_CHARS = 72
+_MIN_CAPTION_MS = 1200
+# Also allow breaks in unspaced Chinese and Japanese, keeping punctuation attached.
+_BREAK = re.compile(r" |(?<=[。！？；，、])(?=[^ 」』”’])|(?<=[一-鿿ぁ-ヿ])(?=[一-鿿ぁ-ヿ])")
+_CLAUSE = re.compile(r"""[.!?…,:;—。！？；，、؟،؛।][”’"')\]」』]*$""")
+
+
+def _caption_parts(text: str, duration: int) -> list[str]:
+    if len(text) <= _CAPTION_CHARS or duration < 2 * _MIN_CAPTION_MS:
+        return [text]
+    original = text
+    text = " ".join(text.split())
+    if len(text) <= _CAPTION_CHARS:
+        return [original]
+    count = min((len(text) + _CAPTION_CHARS - 1) // _CAPTION_CHARS, duration // _MIN_CAPTION_MS)
+    breaks = [m.start() for m in _BREAK.finditer(text)]
+    parts = []
+    start = 0
+    # Search around evenly spaced targets so a late break cannot leave a tiny tail.
+    margin = len(text) // (3 * count) if count == 2 else len(text) // (4 * count)
+    for index in range(1, count):
+        target = len(text) * index // count
+        choices = breaks[bisect_left(breaks, target - margin) : bisect_right(breaks, target + margin)]
+        if not choices:
+            continue
+
+        def score(pos, target=target):
+            clause = _CLAUSE.search(text, max(0, pos - 6), pos)
+            penalty = 0 if clause else 14 if text[pos] == " " else 19
+            return abs(pos - target) + penalty
+
+        cut = min(choices, key=score)
+        parts.append(text[start:cut].strip())
+        start = cut
+    if not parts:
+        return [original]
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _captions(text: str, start: int, end: int):
+    parts = _caption_parts(text, end - start)
+    # Without word timings, apportion time by character count. Clamp only when
+    # needed to leave every split at least one readable interval.
+    total = sum(map(len, parts))
+    consumed = 0
+    left = start
+    for index, part in enumerate(parts, 1):
+        consumed += len(part)
+        right = end
+        if index < len(parts):
+            estimate = start + (end - start) * consumed // total
+            latest = end - (len(parts) - index) * _MIN_CAPTION_MS
+            right = min(latest, max(left + _MIN_CAPTION_MS, estimate))
+        if len(parts) > 1 and len(part) > 42:
+            spaces = [i for i, char in enumerate(part) if char == " "]
+            if spaces:
+                mid = min(spaces, key=lambda i: abs(2 * i - len(part)))
+                part = part[:mid] + "\n" + part[mid + 1 :]
+        yield left, right, part
+        left = right
+
+
 def _subtitles(chapters, path, status):
     vtt = path.suffix == ".vtt"
     with path.open("w", encoding="utf-8", newline="\n") as file:
@@ -38,14 +102,15 @@ def _subtitles(chapters, path, status):
                 text = "\n".join(s for s in cue.segment["text"].splitlines() if s.strip())
                 if not text:
                     continue
-                number += 1
-                if vtt:
-                    text = html.escape(text, quote=False)
-                else:
-                    file.write(f"{number}\n")
-                start = _timestamp(ms(cue.start), vtt)
-                end = _timestamp(max(ms(cue.end), ms(cue.start) + 1), vtt)
-                file.write(f"{start} --> {end}\n{text}\n\n")
+                start = ms(cue.start)
+                end = max(ms(cue.end), start + 1)
+                for left, right, caption in _captions(text, start, end):
+                    number += 1
+                    if vtt:
+                        caption = html.escape(caption, quote=False)
+                    else:
+                        file.write(f"{number}\n")
+                    file.write(f"{_timestamp(left, vtt)} --> {_timestamp(right, vtt)}\n{caption}\n\n")
 
 
 def _portable(obj):

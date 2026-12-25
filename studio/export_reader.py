@@ -86,27 +86,43 @@ input { flex:1; min-width:0 }
 #results { display:grid; gap:.4rem }
 #results button { text-align:start; overflow-wrap:anywhere; line-height:1.5 }
 #matches { flex:1; font-size:.85rem; color:var(--muted) }
+#bookmarks[open] { display:flex; flex-direction:column; gap:.65rem }
+#bookmarks h2 { margin:0; font:600 1.35rem Georgia,serif }
+#bookmarks form { margin:0 }
+#bookmarks label { font-size:.9rem; color:var(--accent); font-weight:600 }
+.mark-row { display:flex; align-items:center; justify-content:space-between; gap:.5rem }
+#marks { list-style:none; padding:.25rem; margin:0 -.25rem; overflow:auto }
+#marks:empty { display:none }
+#marks li + li { margin-top:.4rem }
+#marks button:first-child { flex:1; text-align:start; overflow-wrap:anywhere }
+#marks strong { font-variant-numeric:tabular-nums }
+#mark-warning { color:var(--ink); background:var(--glow); padding:.5rem; border-radius:.5rem }
 #scroll { flex:1; overflow:auto }
 main { display:grid; gap:.35rem; padding-block:1.5rem 35vh }
 main button { text-align:start; border-color:transparent; font:1.22rem/1.58 Georgia,serif; white-space:pre-wrap; overflow-wrap:anywhere; padding:.7rem 1rem }
 main button[aria-current] { border-color:var(--accent); background:var(--glow) }
 strong { display:block; font:600 .8rem system-ui,sans-serif; color:var(--accent); margin-bottom:.25rem }
 footer { border:0; border-top:1px solid var(--rule) }
-footer .inner { display:flex; align-items:center; gap:.8rem; color:var(--muted); font-size:.82rem; padding-block:.55rem }
+footer .inner { display:flex; flex-wrap:wrap; align-items:center; gap:.8rem; color:var(--muted); font-size:.82rem; padding-block:.55rem }
 #follow { margin-left:auto }
 #error { color:var(--ink); font-weight:600 }
+@media(max-width:42rem) {
+  footer span { display:none }
+  footer .inner { gap:.3rem }
+  footer button { flex:auto; padding-inline:.25rem; font-size:.83rem }
+}
 @media(max-width:34rem) {
   .inner,main { padding-inline:.8rem }
   main button { font-size:1.12rem; padding:.6rem .7rem }
   nav { gap:.3rem }
   nav button,select { padding:.38rem .45rem }
-  footer span { display:none }
   .inner { padding-block:.6rem }
 }
 @media(max-height:30rem) {
   h1, #author { display:none }
   audio { margin:0 0 .3rem }
   .inner { padding-block:.3rem }
+  #marks { flex:none; overflow:visible }
 }
 </style>
 </head>
@@ -138,7 +154,9 @@ footer .inner { display:flex; align-items:center; gap:.8rem; color:var(--muted);
 </header>
 <div id="scroll"><main id="lines" aria-label="Transcript"></main></div>
 <footer>
-  <div class="inner"><button id="find">Find in book</button><span>Choose a line to play from there.</span>
+  <div class="inner"><button id="find">Find in book</button>
+  <button id="open-marks" aria-haspopup="dialog" disabled>Bookmarks</button>
+  <span>Choose a line to play from there.</span>
   <button id="follow" aria-pressed="true">Follow audio</button></div>
 </footer>
 <dialog id="search" aria-label="Find in book">
@@ -153,6 +171,23 @@ footer .inner { display:flex; align-items:center; gap:.8rem; color:var(--muted);
     <button id="later" disabled aria-label="Next results">→</button>
   </nav>
   <div id="results"></div>
+</dialog>
+<dialog id="bookmarks" aria-labelledby="mark-heading">
+  <div class="mark-row">
+    <h2 id="mark-heading">Bookmarks</h2>
+    <button id="close-marks">Close</button>
+  </div>
+  <label for="mark-name">Bookmark at <span id="mark-time"></span></label>
+  <form>
+    <input id="mark-name" placeholder="Bookmark name" maxlength="120" required autofocus>
+    <button id="add-mark" disabled>Add</button>
+  </form>
+  <p id="mark-warning" role="alert" hidden>Storage unavailable. Changes last only until you leave or reload this page.</p>
+  <div class="mark-row">
+    <p id="mark-status" role="status"></p>
+    <button id="undo-mark" hidden>Undo delete</button>
+  </div>
+  <ul id="marks" aria-label="Saved bookmarks"></ul>
 </dialog>
 <script id="book" type="application/json">$data</script>
 <script>
@@ -198,6 +233,7 @@ function restore() {
     resume.hidden = false;
   }
   ready = true;
+  byId("open-marks").disabled = false;
   update(true);
 }
 
@@ -294,12 +330,101 @@ window.addEventListener("pagehide", save);
 document.addEventListener("visibilitychange", () => { if (document.hidden) save(); });
 audio.onerror = () => {
   byId("error").hidden = false;
+  byId("open-marks").disabled = true;
   byId("back").disabled = byId("ahead").disabled = rate.disabled = true;
 };
 if (audio.error) audio.onerror();
 audio.onloadedmetadata = restore;
 if (audio.readyState >= 1) restore();
 else update();
+
+// Keep bookmarks independent of frequent playback saves and the end-of-book reset.
+const markKey = key + ".bookmarks";
+const bookmarks = byId("bookmarks"), markName = byId("mark-name"), marks = byId("marks");
+const undoMark = byId("undo-mark"), addMark = byId("add-mark");
+let markTime, savedMarks = [], deletedMark, temporary = false;
+function loadMarks() {
+  if (temporary) return;
+  let raw;
+  try { raw = localStorage.getItem(markKey); }
+  catch { temporary = true; return; }
+  try {
+    const stored = JSON.parse(raw);
+    savedMarks = Array.isArray(stored) ? stored.filter(mark =>
+      Number.isFinite(mark?.time) && mark.time >= 0 && mark.time <= audio.duration &&
+      typeof mark.name === "string" && mark.name.trim() && mark.name.length <= markName.maxLength
+    ) : [];
+  } catch { savedMarks = []; }
+}
+function changeMarks(message) {
+  if (!temporary) {
+    try { localStorage.setItem(markKey, JSON.stringify(savedMarks)); }
+    catch { temporary = true; }
+  }
+  renderMarks(message);
+}
+function renderMarks(message) {
+  byId("mark-warning").hidden = !temporary;
+  undoMark.hidden = !deletedMark;
+  byId("mark-status").textContent = message ||
+    (savedMarks.length ? "Choose a bookmark to jump there." : "No bookmarks yet.");
+  marks.replaceChildren();
+  savedMarks.forEach((mark, index) => {
+    const row = document.createElement("li"), go = document.createElement("button");
+    const time = document.createElement("strong"), remove = document.createElement("button");
+    row.className = "mark-row";
+    time.textContent = clock(mark.time);
+    go.append(time, mark.name);
+    go.onclick = () => {
+      bookmarks.close();
+      jump(mark.time);
+      (active || page).focus();
+    };
+    remove.textContent = "Delete";
+    remove.setAttribute("aria-label", "Delete " + mark.name + " at " + time.textContent);
+    remove.onclick = () => {
+      deletedMark = {index, mark};
+      savedMarks.splice(index, 1);
+      changeMarks("Bookmark deleted.");
+      undoMark.focus();
+    };
+    row.append(go, remove);
+    marks.append(row);
+  });
+}
+byId("open-marks").onclick = () => {
+  // Capture the requested instant even if narration continues while typing.
+  markTime = audio.currentTime;
+  byId("mark-time").textContent = clock(markTime);
+  loadMarks();
+  deletedMark = null;
+  renderMarks();
+  markName.value = "";
+  addMark.disabled = true;
+  bookmarks.showModal();
+  bookmarks.scrollTop = marks.scrollTop = 0;
+};
+byId("close-marks").onclick = () => bookmarks.close();
+markName.oninput = () => { addMark.disabled = !markName.value.trim(); };
+bookmarks.querySelector("form").onsubmit = event => {
+  event.preventDefault();
+  const name = markName.value.trim();
+  if (!name) return;
+  savedMarks.unshift({time:markTime, name});
+  deletedMark = null;
+  changeMarks("Bookmark added at " + clock(markTime) + ".");
+  markName.value = "";
+  addMark.disabled = true;
+  marks.scrollTop = 0;
+  markName.focus();
+};
+undoMark.onclick = () => {
+  const {index, mark} = deletedMark;
+  savedMarks.splice(index, 0, mark);
+  deletedMark = null;
+  changeMarks("Bookmark restored.");
+  marks.children[index].firstChild.focus();
+};
 
 const search = byId("search"), query = byId("query"), results = byId("results");
 const batch = 20;
