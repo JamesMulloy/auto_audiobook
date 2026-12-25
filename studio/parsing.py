@@ -129,14 +129,16 @@ def lines(text: str, *, numbered: bool = False) -> Iterable[Block]:
         yield Block(raw, kind)
 
 
-def _split_long(sentence: str) -> Iterable[str]:
+def split_long(sentence: str, limit: int = MAX_SEGMENT) -> Iterable[str]:
+    if limit < 1:
+        raise ValueError("Choose a positive character limit.")
     sentence = sentence.strip()
     start = 0
-    while len(sentence) - start > MAX_SEGMENT:
-        window = sentence[start : start + MAX_SEGMENT]
+    while len(sentence) - start > limit:
+        window = sentence[start : start + limit]
         # Prefer a clause, then a word. Even a long unbroken token must terminate.
         cut = max(window.rfind(token) + 1 for token in (", ", "; ", ": ", "—"))
-        if cut < MAX_SEGMENT // 2:
+        if cut < max(1, limit // 2):
             cut = window.rfind(" ") + 1 or len(window)
         if chunk := window[:cut].strip():
             yield chunk
@@ -155,21 +157,21 @@ def _sentences(text: str, *, group=False) -> Iterable[str]:
             continue
         if group:
             if stop - start > MAX_SEGMENT and previous > start:
-                yield from _split_long(text[start:previous])
+                yield from split_long(text[start:previous])
                 start = previous
                 while start < stop and text[start].isspace():
                     start += 1
             previous = stop
             if stop - start <= MAX_SEGMENT:
                 continue
-        yield from _split_long(text[start:stop])
+        yield from split_long(text[start:stop])
         start = stop
         while start < len(text) and text[start].isspace():
             start += 1
     if group and len(text) - start > MAX_SEGMENT and previous > start:
-        yield from _split_long(text[start:previous])
+        yield from split_long(text[start:previous])
         start = previous
-    yield from _split_long(text[start:])
+    yield from split_long(text[start:])
 
 
 def _parts(text: str) -> Iterable[tuple[str, bool, bool]]:
@@ -338,7 +340,7 @@ class _Scene:
 
     def _read(self, text: str, kind: str, issue: str, name: str = "Narrator") -> Iterable[dict]:
         if kind in ("heading", "poetry"):
-            chunks = _split_long(text)
+            chunks = split_long(text)
         else:
             chunks = _sentences(text, group=self.paragraphs and kind == "narration" and not issue)
         for piece in chunks:
@@ -437,7 +439,7 @@ def make_book(
         if divider:
             parts = (
                 scene._segment(piece, "silence", "Narrator", "", "", 1.0, 1000)
-                for piece in (_split_long(text) if text else ("",))
+                for piece in (split_long(text) if text else ("",))
             )
         else:
             parts = scene.read(block)

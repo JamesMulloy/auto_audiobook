@@ -1187,6 +1187,49 @@ dialog[open] > .audition-level {
 .providers button svg {
   color: var(--muted);
 }
+.router-voices,
+.router-price {
+  display: grid;
+  gap: 7px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.router-voices {
+  grid-template-columns: minmax(0, 1fr);
+}
+.router-price strong,
+.speech-rate {
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+.router-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.router-chips button {
+  background: var(--pale);
+  color: var(--green);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-height: 790px) {
+  dialog:has(.router-voices) {
+    max-height: 96vh;
+    padding-block: 17px;
+  }
+  dialog:has(.router-voices) .modal-title {
+    margin-bottom: 12px;
+  }
+  dialog form:has(.router-voices) {
+    margin-top: 12px;
+    gap: 11px;
+  }
+  dialog form:has(.router-voices) .actions {
+    margin-top: 0;
+    padding-top: 12px;
+  }
+}
 .export-grid {
   display: grid;
   grid-template-columns: minmax(315px, 0.92fr) minmax(355px, 1.2fr);

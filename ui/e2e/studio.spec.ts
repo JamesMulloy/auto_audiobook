@@ -121,6 +121,120 @@ test("a local audiobook from the sample", async ({ page }, info) => {
   expect((await stat(join(home, "library.sqlite3"))).size).toBeGreaterThan(100)
 })
 
+test("OpenRouter speech lists prices, saves voices and estimates a preview before sending", async ({
+  page,
+}, info) => {
+  const free = "fish-audio/s3-pro:free"
+  const paid = "vendor/new-model"
+  const btn = (name: string) => page.getByRole("button", { name, exact: true })
+  let loads = 0
+  let sends = 0
+  await page.route("**/api/openrouter/speech-models", (route) => {
+    loads++
+    return route.fulfill({
+      json: {
+        warning: "",
+        models: [
+          {
+            id: free,
+            name: "Fish S3 Pro Free",
+            voices: [{ name: "Hannah", id: "9a9cf47702da476aa4629e2506d4a857" }],
+            settings: {
+              model: free,
+              format: "mp3",
+              instructions: true,
+              price: { basis: "free", perCharacter: 0, note: "Rate limits apply." },
+            },
+          },
+          {
+            id: paid,
+            name: "New Model",
+            voices: [
+              { name: "Reader", id: "Reader" },
+              { name: "Harper", id: "en-US-Harper:Voice" },
+            ],
+            settings: {
+              model: paid,
+              format: "wav",
+              instructions: false,
+              checked: "2026-12-25",
+              price: { basis: "character", perCharacter: 0.000013, note: "" },
+            },
+          },
+          {
+            id: "vendor/flash",
+            name: "Flash",
+            voices: [{ name: "Speaker", id: "Speaker" }],
+            settings: {
+              model: "vendor/flash",
+              format: "mp3",
+              instructions: true,
+              price: { basis: "token", perCharacter: 0.000002, note: "Assumes four characters per token." },
+            },
+          },
+        ],
+      },
+    })
+  })
+  await page.route("**/api/run", (route) => {
+    sends++
+    return route.abort()
+  })
+  await page.goto(base)
+  await btn("Connections").click()
+  await btn("Add connection").click()
+  await btn("OpenRouter").click()
+  await expect(page.getByLabel("Base URL")).toHaveValue("https://openrouter.ai/api/v1")
+  await btn("Cancel").click()
+  expect(loads).toBe(0)
+  async function add() {
+    await btn("Add connection").click()
+    await btn("Generate speech").click()
+    await btn("OpenRouter").click()
+    await expect(page.getByLabel("Speech model")).toHaveValue(free)
+    await expect(page.getByRole("dialog")).toContainText("Free · $0 per character")
+  }
+  await add()
+  await page.getByLabel("API key").fill("dummy-for-temporary-library")
+  await btn("Save connection").click()
+  await expect(btn("Edit OpenRouter · Fish S3 Pro Free")).toBeVisible()
+  await add()
+  const picker = page.getByLabel("Speech model")
+  await btn("Lowest price first").click()
+  await expect(picker.locator("option").nth(1)).toHaveText(/Flash/)
+  await picker.selectOption("vendor/flash")
+  await expect(page.getByRole("dialog")).toContainText("Estimated $0.000002 per character")
+  await picker.selectOption("")
+  await page.getByRole("textbox", { name: /Model ID/ }).fill("unlisted/voice")
+  await expect(page.getByRole("dialog")).toContainText("Price unavailable")
+  await picker.selectOption(paid)
+  await expect(page.getByText("$0.000013 per character · $13.00 per million", { exact: true })).toBeVisible()
+  await expect(btn("Remove Hannah")).toHaveCount(0)
+  await page.getByLabel("Add voice").selectOption("en-US-Harper:Voice")
+  await btn("Remove Reader").click()
+  await page.getByLabel("OpenRouter key").selectOption({ index: 1 })
+  await page.screenshot({ path: info.outputPath("openrouter.png") })
+  await btn("Save connection").click()
+  await btn("Edit OpenRouter · New Model").click()
+  await expect(btn("Remove Harper")).toBeVisible()
+  await expect(page.getByLabel("API key")).toHaveValue("")
+  await btn("Edit voice IDs").click()
+  await expect(page.getByLabel("Voice IDs")).toHaveValue("en-US-Harper:Voice")
+  await btn("Cancel").click()
+  await btn("Voice library").click()
+  await page.getByLabel("Audition text").fill("Reading at sea.")
+  await page
+    .locator(".voicecard")
+    .filter({ hasText: paid })
+    .getByRole("button", { name: "Preview voice" })
+    .click()
+  const dialog = page.getByRole("dialog", { name: "Use this connection?" })
+  await expect(dialog).toContainText("Under $0.01 for 15 characters")
+  await expect(dialog).toContainText("$0.000013 per character")
+  await btn("Cancel").click()
+  expect(sends).toBe(0)
+})
+
 test("blind audition keeps voices hidden, reuses recordings and lets the listener try a narrator", async ({
   page,
 }, info) => {

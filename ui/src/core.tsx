@@ -40,6 +40,19 @@ export const duration = (t: number) => {
 export const n = (value: number) => value.toLocaleString("en-US")
 export type Page =
   "Library" | "Overview" | "Script" | "Voice cast" | "Pronunciations" | "Export" | "Voices" | "Connections"
+export type SpeechPrice = {
+  perCharacter: number
+  basis: "free" | "character" | "byte" | "second" | "token"
+  note: string
+}
+export type SpeechSettings = {
+  model: string
+  format: string
+  instructions: boolean
+  maxCharacters?: number | null
+  price?: SpeechPrice | null
+  checked?: string | null
+}
 export type Connection = {
   id: string
   name: string
@@ -57,6 +70,8 @@ export type Connection = {
   prefix: string
   args: string
   rawPcm: number
+  speech?: SpeechSettings | null
+  copyKeyFrom?: string
   plain?: boolean
 }
 export type Voice = {

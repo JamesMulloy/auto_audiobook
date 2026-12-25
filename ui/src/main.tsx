@@ -47,6 +47,7 @@ import { Library, Cover } from "./Library"
 import { Script } from "./Script"
 import { VoiceLibrary, Cast, Words } from "./Voices"
 import { Connections } from "./Connections"
+import { SpeechRate, type SpeechUsage } from "./OpenRouter"
 import { Finish } from "./Finish"
 import { Overview } from "./Overview"
 
@@ -77,9 +78,12 @@ function App() {
   const [job, setJob] = useState<Job | null>(null),
     [revision, rev] = useState(0),
     [note, setNote] = useState<Note | null>(null)
-  const [confirm, setConfirm] = useState<{ ids: string[]; fn: (v: boolean) => void; message: string } | null>(
-    null,
-  )
+  const [confirm, setConfirm] = useState<{
+    ids: string[]
+    fn: (v: boolean) => void
+    message: string
+    byProvider?: Record<string, SpeechUsage>
+  } | null>(null)
   const bookId = useRef(""),
     main = useRef<HTMLElement>(null)
   const [player, setPlayer] = useState<{ clips: PlayItem[]; index: number; title: string } | null>(null)
@@ -240,9 +244,24 @@ function App() {
         ids = [...new Set(voices.filter((v) => v.startsWith("external:")).map((v) => v.split(":")[1]))]
       }
       let estimate = ""
+      let byProvider: Record<string, SpeechUsage> | undefined
+      if (data.kind === "preview" && ids.length && typeof data.text === "string") {
+        byProvider = {
+          [ids[0]]: {
+            chars: Array.from(data.text).length,
+            bytes: new TextEncoder().encode(data.text).length,
+          },
+        }
+      }
       if (ids.length && ["record", "export", "retake", "analyze"].includes(data.kind)) {
-        const plan = await api<{ ids: string[]; lines: number; chars: number }>("usage", data)
+        const plan = await api<{
+          ids: string[]
+          lines: number
+          chars: number
+          byProvider?: Record<string, SpeechUsage>
+        }>("usage", data)
         ids = plan.ids
+        byProvider = plan.byProvider
         if (data.kind === "analyze" && !plan.lines) {
           notify("No new lines to analyze. Edited, locked and previously analyzed lines are kept.")
           return null
@@ -264,7 +283,11 @@ function App() {
               : data.kind === "preview"
                 ? "Your preview text will be sent."
                 : "The selected voices will receive the script lines that still need audio."
-        if (!(await new Promise<boolean>((fn) => setConfirm({ ids, fn, message: message + estimate }))))
+        if (
+          !(await new Promise<boolean>((fn) =>
+            setConfirm({ ids, fn, message: message + estimate, byProvider }),
+          ))
+        )
           return null
       }
       stop()
@@ -493,6 +516,7 @@ function App() {
                 <div key={p.id} className="well">
                   <strong>{p.name}</strong>
                   <p>{p.model || "Default model"}</p>
+                  <SpeechRate connection={p} usage={confirm.byProvider?.[p.id]} />
                   <small>{p.endpoint || "Signed-in command-line tool"}</small>
                 </div>
               ))}

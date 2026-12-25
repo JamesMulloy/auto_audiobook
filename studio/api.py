@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import audio, editing, engines, providers
+from . import audio, editing, engines, openrouter_speech, providers
 from .db import (
     MEDIA,
     ORIGINALS,
@@ -421,6 +421,11 @@ def discover(data: providers.Connection):
         raise ValueError("Cannot list models. Enter a model ID manually.") from None
 
 
+@app.get("/api/openrouter/speech-models")
+def openrouter_models():
+    return openrouter_speech.catalog()
+
+
 @app.post("/api/voices")
 def voice(name: str = Form(...), transcript: str = Form(""), file: UploadFile = File(...)):
     references = engines.reference_engines()
@@ -490,33 +495,41 @@ def usage(data: Action):
             )
             return dict(ids=[data.provider], **result)
         if data.kind == "export" and not set(data.formats) - {"csv", "json"}:
-            return dict(ids=[], lines=0, chars=0)
-        selected = rows(
-            con,
-            """SELECT a.voice,l.audio,l.kind,l.locked,length(l.text) AS chars FROM lines l
+            return dict(ids=[], lines=0, chars=0, byProvider={})
+        chapter = "" if data.line else data.chapter
+        selected = con.execute(
+            """SELECT a.voice,l.audio,l.kind,l.locked,length(l.text) AS chars,
+            length(CAST(l.text AS BLOB)) AS bytes FROM lines l
             JOIN chapters c ON c.id=l.chapter JOIN actors a ON a.book=c.book
             AND a.name=CASE WHEN ? THEN 'Narrator' ELSE l.speaker END
             WHERE c.book=? AND (?='' OR c.id=?) AND (?='' OR l.id=?) ORDER BY c.idx,l.idx LIMIT ?""",
-            is_solo(con, data.book),
-            data.book,
-            data.chapter,
-            data.chapter,
-            data.line,
-            data.line,
-            data.limit or -1,
+            (
+                is_solo(con, data.book),
+                data.book,
+                chapter,
+                chapter,
+                data.line,
+                data.line,
+                data.limit or -1,
+            ),
         )
-    pending = [
-        line
-        for line in selected
-        if line["voice"].startswith("external:")
-        and not line["locked"]
-        and line["kind"] != "silence"
-        and (data.kind == "retake" or not line["audio"] or not (MEDIA / line["audio"]).exists())
-    ]
+        by_provider = {}
+        pending = 0
+        for line in selected:
+            if line["locked"] or line["kind"] == "silence" or not line["voice"].startswith("external:"):
+                continue
+            if data.kind != "retake" and line["audio"] and (MEDIA / line["audio"]).is_file():
+                continue
+            pid = line["voice"].split(":", 2)[1]
+            totals = by_provider.setdefault(pid, {"chars": 0, "bytes": 0})
+            totals["chars"] += line["chars"]
+            totals["bytes"] += line["bytes"]
+            pending += 1
     return dict(
-        ids=sorted({line["voice"].split(":", 2)[1] for line in pending}),
-        lines=len(pending),
-        chars=sum(line["chars"] for line in pending),
+        ids=sorted(by_provider),
+        lines=pending,
+        chars=sum(totals["chars"] for totals in by_provider.values()),
+        byProvider=by_provider,
     )
 
 

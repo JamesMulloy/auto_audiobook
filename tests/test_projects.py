@@ -231,6 +231,33 @@ def test_external_voices_need_confirmation_and_stay_assigned(backend):
         providers.save(p.model_copy(update={"voices": "A"}))
 
 
+def test_usage_counts_unicode_per_connection_and_skips_finished_takes(backend):
+    bid = book()
+    editing.recast(bid, ["external:reader:one", "external:actor:two"], False)
+    a, b, c = lines(bid)
+    editing.edit(a["id"], editing.LineEdit(text="Café ☕"))
+    editing.edit(b["id"], editing.LineEdit(text="你好🌊"))
+    editing.edit(c["id"], editing.LineEdit(text="End."))
+    export = backend.Action(kind="export", book=bid, formats=["mp3"])
+    assert backend.usage(export) == dict(
+        ids=["actor", "reader"],
+        lines=3,
+        chars=13,
+        byProvider={"reader": dict(chars=10, bytes=13), "actor": dict(chars=3, bytes=10)},
+    )
+    with db.db() as con:
+        con.execute("UPDATE lines SET audio='saved.wav' WHERE idx=1")
+        con.execute("UPDATE lines SET audio='missing.wav' WHERE idx=2")
+        con.execute("UPDATE lines SET kind='silence' WHERE idx=3")
+    (db.MEDIA / "saved.wav").touch()
+    assert backend.usage(export)["byProvider"] == {"actor": dict(chars=3, bytes=10)}
+    assert backend.usage(backend.Action(kind="record", book=bid, limit=1))["byProvider"] == {}
+    retake = backend.Action(kind="retake", book=bid, line=a["id"])
+    assert backend.usage(retake)["byProvider"] == {"reader": dict(chars=6, bytes=9)}
+    script = backend.Action(kind="export", book=bid, formats=["json"])
+    assert backend.usage(script)["byProvider"] == {}
+
+
 def test_busy_job_blocks_writes_and_chooses_export_folder(client, backend, monkeypatch, tmp_path):
     destination = tmp_path / "Music"
     monkeypatch.setattr(backend.app.state, "choose_folder", lambda _: [str(destination)], raising=False)
@@ -366,7 +393,10 @@ def test_solo_uses_narrator_for_provider_estimates_and_consent_even_without_narr
     assert backend.usage(data)["ids"] == ["actor"]
     editing.set_solo(bid, True)
     a, b, _ = lines(bid)
-    assert backend.usage(data) == dict(ids=["reader"], lines=2, chars=len(a["text"]) + len(b["text"]))
+    chars = len(a["text"]) + len(b["text"])
+    assert backend.usage(data) == dict(
+        ids=["reader"], lines=2, chars=chars, byProvider={"reader": dict(chars=chars, bytes=chars)}
+    )
     retake = backend.Action(kind="retake", book=bid, line=b["id"])
     assert backend.usage(retake)["ids"] == ["reader"]
     with pytest.raises(ValueError, match="Confirm"):

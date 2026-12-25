@@ -2,6 +2,7 @@
 
 import base64
 import json
+import shutil
 import subprocess
 import sys
 import wave
@@ -12,7 +13,8 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from studio import analysis, audio, db, providers, work
+from studio import analysis, audio, db, openrouter_speech, providers, work
+from studio.openrouter_presets import FISH_FREE, QWEN_FLASH, VOXTRAL
 
 URL = "https://models.invalid/v1"
 TOKEN = "dummy-test-key-9182"
@@ -40,6 +42,7 @@ def isolated(tmp_path, monkeypatch):
         monkeypatch.setattr(providers, "reveal", lambda s: s[::-1])
     monkeypatch.setattr(subprocess, "run", Mock(side_effect=AssertionError("unexpected CLI")))
     monkeypatch.setattr(httpx, "request", Mock(side_effect=AssertionError("unexpected request")))
+    monkeypatch.setattr(httpx, "get", Mock(side_effect=AssertionError("unexpected discovery")))
 
 
 def connection(adapter="openai", **kwargs):
@@ -94,6 +97,9 @@ def test_key_lifecycle_and_destination_guard(monkeypatch):
         {"kind": "speech", "voices": " , \n"},
         {"kind": "speech", "adapter": "codex", "voices": "A"},
         {"adapter": "eleven"},
+        {"adapter": "openrouter", "model": FISH_FREE, "key": TOKEN},
+        {"adapter": "openrouter", "kind": "speech", "voices": "A", "key": TOKEN},
+        {"adapter": "openrouter", "kind": "speech", "voices": "A", "model": FISH_FREE},
         {"adapter": "http", "body": '["bad shape"]'},
         {"adapter": "command", "endpoint": "bad.cmd"},
         {"adapter": "command", "endpoint": "worker.exe", "args": "[1]"},
@@ -320,6 +326,123 @@ def test_speech_routes_and_pcm_wrapper(monkeypatch, tmp_path):
     with wave.open(str(output), "rb") as reader:
         assert (reader.getframerate(), reader.getnchannels(), reader.getsampwidth()) == (24000, 1, 2)
         assert reader.readframes(reader.getnframes()) == blob
+
+
+def test_openrouter_copies_keys_only_between_its_speech_connections():
+    source = providers.save(
+        connection("openrouter", kind="speech", model=FISH_FREE, voices="A", key=TOKEN)
+    )
+    draft = connection(
+        "openrouter", kind="speech", model=QWEN_FLASH, voices="Brian_v3.1", copyKeyFrom=source
+    )
+    with pytest.raises(ValueError):
+        providers.save(draft.model_copy(update={"adapter": "openai"}))
+    other = providers.save(connection(key=TOKEN))
+    with pytest.raises(ValueError):
+        providers.save(draft.model_copy(update={"copyKeyFrom": other}))
+    pid = providers.save(draft)
+    public = next(p for p in providers.get_connections() if p["id"] == pid)
+    assert public["endpoint"] == "https://openrouter.ai/api/v1" and public["hasKey"]
+    assert TOKEN not in str(public) and "copyKeyFrom" not in public
+    with db.db() as con:
+        stored = db.one(con, "SELECT * FROM providers WHERE id=?", pid)
+    assert TOKEN not in str(stored) and "copyKeyFrom" not in stored["settings"]
+    providers.remove(source)
+    assert providers.lookup(pid).key == TOKEN
+    with pytest.raises(ValueError):
+        providers.save(
+            providers.Connection(**public).model_copy(update={"adapter": "openai", "endpoint": URL})
+        )
+
+
+@pytest.mark.parametrize(
+    ("model", "voice", "label", "fmt", "directed"),
+    [
+        (FISH_FREE, "9a9cf47702da476aa4629e2506d4a857", "Hannah", "mp3", True),
+        ("fish-audio/s3-pro", "933563129e564b19a115bedd57b7406a", "Sarah", "mp3", True),
+        (QWEN_FLASH, "Abby_v3.1", "Abby", "mp3", True),
+        (VOXTRAL, "en_paul_neutral", "Paul", "mp3", False),
+        ("google/gemini-3.8-flash-tts", "Kore", "Kore", "wav", True),
+        ("heygen/voice", "custom-id", "custom-id", "pcm", False),
+        (
+            "qwen/qwen-audio-3.1-tts-next",
+            openrouter_speech.DEFAULT_VOICE,
+            "Provider default",
+            "mp3",
+            False,
+        ),
+    ],
+)
+def test_openrouter_speech_request(monkeypatch, tmp_path, model, voice, label, fmt, directed):
+    p = connection("openrouter", kind="speech", model=model, voices=voice, key=TOKEN)
+    saved = providers.lookup(providers.save(p))
+    entry = next(v for v in audio.catalog() if v["id"] == f"external:{saved.id}:{voice}")
+    assert entry["name"] == label and entry["detail"] == model
+    wire = responses(monkeypatch, httpx.Response(200, content=b"fixture!"))
+    output = tmp_path / "take.wav"
+    providers.speak(saved, voice, "Hello!", "softly", "English", output)
+    assert wire.call_args.args == ("POST", "https://openrouter.ai/api/v1/audio/speech")
+    assert wire.call_args.kwargs["headers"] == {"Authorization": f"Bearer {TOKEN}"}
+    expected = {"model": model, "input": "Hello!", "response_format": fmt}
+    if voice != openrouter_speech.DEFAULT_VOICE:
+        expected["voice"] = voice
+    if directed:
+        expected["instructions"] = "softly"
+    assert wire.call_args.kwargs["json"] == expected
+    if fmt == "pcm":
+        with wave.open(str(output), "rb") as reader:
+            assert reader.getparams()[:3] == (1, 2, 44100)
+            assert reader.readframes(4) == b"fixture!"
+    else:
+        assert output.read_bytes() == b"fixture!"
+
+
+@pytest.mark.parametrize("status", [200, 400, 402, 429])
+def test_openrouter_errors_never_retry_or_switch_to_paid_speech(monkeypatch, tmp_path, status):
+    p = connection("openrouter", kind="speech", model=FISH_FREE, key=TOKEN, voices="custom-id")
+    saved = providers.lookup(providers.save(p))
+    wire = responses(monkeypatch, httpx.Response(status, json={"error": TOKEN}))
+    output = tmp_path / "audio.wav"
+    with pytest.raises(ValueError) as error:
+        providers.speak(saved, "custom-id", "private", "", "English", output)
+    assert TOKEN not in str(error.value) and not output.exists()
+    assert wire.call_count == 1 and wire.call_args.kwargs["json"]["model"] == "fish-audio/s3-pro:free"
+
+
+def test_openrouter_preview_respects_consent_limit_and_cache(monkeypatch, tmp_path):
+    model = "vendor/narrator"
+    p = connection(
+        "openrouter",
+        kind="speech",
+        model=model,
+        key=TOKEN,
+        voices="custom-id, custom-id",
+        speech={"model": model, "format": "wav", "maxCharacters": 6},
+    )
+    pid = providers.save(p)
+    voice = f"external:{pid}:custom-id"
+    assert [v["name"] for v in audio.catalog() if v["id"] == voice] == ["custom-id"]
+    sample = tmp_path / "fixture.wav"
+    with wave.open(str(sample), "wb") as f:
+        f.setparams((1, 2, 24000, 0, "NONE", ""))
+        f.writeframes(b"\x00\x10" * 2400)
+    response = httpx.Response(200, content=sample.read_bytes())
+    wire = responses(monkeypatch, response, response)
+    monkeypatch.setattr(audio, "convert", shutil.copyfile)
+    with pytest.raises(ValueError, match="Confirm"):
+        audio.preview({}, voice, "First. Next.", [])
+    assert not wire.called
+    take = audio.preview({}, voice, "First. Next.", [pid])
+    assert [call.kwargs["json"]["input"] for call in wire.call_args_list] == ["First.", "Next."]
+    assert all(call.kwargs["json"]["response_format"] == "wav" for call in wire.call_args_list)
+    with wave.open(str(audio.MEDIA / take["audio"]), "rb") as result:
+        assert result.getnframes() == 4800
+    p.speech = openrouter_speech.SpeechSettings(
+        model=model, format="wav", maxCharacters=6, price={"perCharacter": 0.001, "basis": "character"}
+    )
+    providers.save(p)
+    assert audio.preview({}, voice, "First. Next.", [pid]) == take
+    assert wire.call_count == 2
 
 
 def test_unconfirmed_actions_cannot_send_manuscript_or_preview():

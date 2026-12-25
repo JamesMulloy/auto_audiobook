@@ -13,8 +13,9 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from . import providers
+from . import openrouter_speech, providers
 from .db import MEDIA, change, db, local_voices, one, touch, uid
+from .parsing import split_long
 from .pronunciation import Lexicon
 
 
@@ -27,7 +28,9 @@ def catalog():
                 items.append(
                     dict(
                         id=f"external:{p['id']}:{name}",
-                        name=name,
+                        name=openrouter_speech.voice_label(p["model"], name)
+                        if p["adapter"] == "openrouter"
+                        else name,
                         engine=p["name"],
                         detail=p["model"],
                         available=True,
@@ -93,6 +96,22 @@ def finish(source, dest, speed=1, clip=False):
     return len(samples) / 24000
 
 
+def _connected(connection, voice, text, instructions, language, raw):
+    limit = connection.speech.maxCharacters if connection.speech else None
+    if not limit or len(text) <= limit:
+        providers.speak(connection, voice, text, instructions, language, raw)
+        return
+
+    # Some speech models accept less text than one Folio script line.
+    part = raw.with_name("part.wav")
+    decoded = raw.with_name("decoded.wav")
+    with sf.SoundFile(raw, "w", samplerate=24000, channels=1, subtype="PCM_16") as take:
+        for piece in split_long(text, limit):
+            providers.speak(connection, voice, piece, instructions, language, part)
+            convert(part, decoded)
+            take.write(sf.read(decoded, dtype="float32")[0])
+
+
 def speak(voice, text, instructions, language, speed, seed, ipa, confirmed, fresh=False):
     from . import engines
 
@@ -130,7 +149,7 @@ def speak(voice, text, instructions, language, speed, seed, ipa, confirmed, fres
     with tempfile.TemporaryDirectory(dir=MEDIA) as tmp:
         raw = Path(tmp) / "raw.wav"
         if connection:
-            providers.speak(connection, external, text, instructions, language, raw)
+            _connected(connection, external, text, instructions, language, raw)
         else:
             kwargs = {}
             saved = key if engine in ("breeze", "fish") else voice

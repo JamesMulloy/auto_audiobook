@@ -14,6 +14,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 from pydantic import BaseModel, Field
 
+from . import openrouter_speech
 from .db import db, one, rows, uid
 
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -24,7 +25,16 @@ class Connection(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     kind: Literal["speech", "analysis"]
     adapter: Literal[
-        "ollama", "openai", "gemini", "anthropic", "codex", "claude", "eleven", "command", "http"
+        "ollama",
+        "openai",
+        "gemini",
+        "anthropic",
+        "codex",
+        "claude",
+        "eleven",
+        "command",
+        "http",
+        "openrouter",
     ]
     model: str = ""
     endpoint: str = ""
@@ -38,6 +48,8 @@ class Connection(BaseModel):
     args: str = "[]"
     plain: bool = False
     rawPcm: int = Field(default=0, ge=0, le=96000)
+    speech: openrouter_speech.SpeechSettings | None = None
+    copyKeyFrom: str = Field(default="", exclude=True)
 
 
 def protect(token):
@@ -80,13 +92,23 @@ def voice_names(p):
 
 
 def fingerprint(p):
-    return p.model_dump(
+    result = p.model_dump(
         include={"adapter", "id", "model", "endpoint", "body", "path", "args", "plain", "rawPcm"}
     )
+    if p.adapter == "openrouter" and p.speech:
+        result["speech"] = p.speech.model_dump(exclude={"price", "checked"})
+    return result
 
 
 def save(p):
-    if p.kind == "speech" and p.adapter not in ("openai", "gemini", "eleven", "http", "command"):
+    if p.kind == "speech" and p.adapter not in (
+        "openai",
+        "gemini",
+        "eleven",
+        "http",
+        "command",
+        "openrouter",
+    ):
         raise ValueError("Choose a speech provider.")
     if p.kind == "analysis" and p.adapter == "eleven":
         raise ValueError("ElevenLabs requires a voice connection.")
@@ -97,6 +119,17 @@ def save(p):
     p.model = p.model.strip()
     if not p.name:
         raise ValueError("Name your connection.")
+    if p.adapter == "openrouter":
+        if p.kind != "speech":
+            raise ValueError("Use the OpenRouter speech connection to generate speech.")
+        p.endpoint = openrouter_speech.URL
+        if not re.fullmatch(r"[^/\s]+/[^/\s]+", p.model):
+            raise ValueError("Enter an OpenRouter speech model ID including the provider.")
+        if not p.speech or p.speech.model != p.model:
+            p.speech = openrouter_speech.settings(p.model)
+        p.voices = ", ".join(dict.fromkeys(voice_names(p)))
+    else:
+        p.speech = None
     if p.adapter == "command":
         args = json.loads(p.args)
         if not p.endpoint or not isinstance(args, list) or not all(isinstance(x, str) for x in args):
@@ -126,6 +159,20 @@ def save(p):
         raise ValueError("Enter a model ID.")
     with db() as con:
         secret = protect(p.key.strip())
+        if p.copyKeyFrom:
+            source = one(con, "SELECT * FROM providers WHERE id=?", p.copyKeyFrom)
+            saved = Connection.model_validate_json(source["settings"])
+            if (
+                p.id
+                or p.adapter != "openrouter"
+                or p.clear
+                or secret
+                or saved.adapter != "openrouter"
+                or saved.endpoint != openrouter_speech.URL
+                or not source["secret"]
+            ):
+                raise ValueError("Choose a saved OpenRouter speech key.")
+            secret = source["secret"]
         invalidate = False
         if p.id:
             old = one(con, "SELECT * FROM providers WHERE id=?", p.id)
@@ -146,8 +193,10 @@ def save(p):
                     raise ValueError("Re-enter or remove your key when changing the destination.")
                 secret = old["secret"]
         else:
+            if p.adapter == "openrouter" and not secret:
+                raise ValueError("Enter your OpenRouter API key, including for free models.")
             p.id = uid()
-        value = p.model_dump_json(exclude={"key", "clear"})
+        value = p.model_dump_json(exclude={"key", "clear"}, exclude_none=True)
         con.execute("INSERT OR REPLACE INTO providers VALUES(?,?,?)", (p.id, value, secret))
         if invalidate and p.kind == "speech":
             con.execute(
@@ -175,6 +224,8 @@ def _headers(p):
         return {"xi-api-key": p.key}
     if p.adapter == "gemini":
         return {"x-goog-api-key": p.key}
+    if p.adapter == "openrouter":
+        return {"Authorization": "Bearer " + p.key}
     return {p.auth: p.prefix + p.key}
 
 
@@ -195,15 +246,20 @@ def request(p, route, payload=None, timeout=240, headers=None):
     if not r.is_success:
         hint = {
             401: "Check the API key.",
+            402: "Check your credit balance and key spending limit.",
             403: "Check account access.",
             404: "Check the endpoint and model ID.",
             429: "Rate or usage limit reached.",
         }.get(r.status_code, "Check the model, request format and server logs.")
+        if p.adapter == "openrouter" and r.status_code == 400:
+            hint = "Check the speech model, voice ID and length of the passage."
         raise ValueError(f"{p.name} returned HTTP {r.status_code}. {hint}")
     return r
 
 
 def discover(p):
+    if p.adapter == "openrouter":
+        return [m["id"] for m in openrouter_speech.catalog()["models"]]
     if p.id and not p.key and not p.clear:
         stored = lookup(p.id)
         if stored.endpoint == p.endpoint.rstrip("/") and stored.adapter == p.adapter:
@@ -427,6 +483,22 @@ def speak(p, voice, text, instructions, language, output):
                 ),
             )
             pcm = p.rawPcm
+        elif p.adapter == "openrouter":
+            if not p.key or p.endpoint != openrouter_speech.URL:
+                raise ValueError("Check the OpenRouter connection and API key.")
+            options = p.speech or openrouter_speech.settings(p.model)
+            payload = dict(input=text, model=p.model, response_format=options.format)
+            if voice != openrouter_speech.DEFAULT_VOICE:
+                payload["voice"] = voice
+            if instructions and options.instructions:
+                payload["instructions"] = instructions
+            response = request(p, "/audio/speech", payload)
+            if "json" in response.headers.get("content-type", ""):
+                raise ValueError("OpenRouter returned no speech. Check the model and voice ID.")
+            content = response.content
+            if options.format == "pcm":
+                # HeyGen currently only offers signed 16-bit mono PCM at 44.1 kHz.
+                pcm = 44100
         elif p.adapter == "eleven":
             content = request(
                 p, "/text-to-speech/" + quote(voice, safe=""), dict(text=text, model_id=p.model)

@@ -16,6 +16,7 @@ import {
   Cable,
 } from "lucide-react"
 import { useApp, api, Modal, Field, type Connection, Empty, OpenFolder, localVoiceCount } from "./core"
+import { OpenRouterFields, SpeechRate } from "./OpenRouter"
 
 type Kind = Connection["kind"]
 type Preset = {
@@ -106,6 +107,14 @@ const presets: Preset[] = [
     group: "API key",
     hint: "Use the full provider/model ID.",
     kind: "analysis",
+  },
+  {
+    name: "OpenRouter",
+    adapter: "openrouter",
+    url: "https://openrouter.ai/api/v1",
+    group: "API key",
+    hint: "Choose a model and voices. Prices are in US dollars.",
+    kind: "speech",
   },
   {
     name: "OpenAI-compatible API",
@@ -225,6 +234,7 @@ export function Connections() {
                       {p.model || (p.adapter === "ollama" ? "First downloaded model" : "Default model")} ·{" "}
                       {p.endpoint || "CLI sign-in"}
                     </p>
+                    <SpeechRate connection={p} />
                   </div>
                   <button
                     disabled={busy}
@@ -328,8 +338,11 @@ function Form({ original, hint, close }: { original: Connection; hint: string; c
   const speech = p.kind === "speech",
     cli = ["codex", "claude"].includes(p.adapter),
     cmd = p.adapter === "command",
-    custom = p.adapter === "http"
-  const preset = presets.find((x) => x.name === p.name) || presets.find((x) => x.adapter === p.adapter)
+    custom = p.adapter === "http",
+    router = p.adapter === "openrouter"
+  const preset =
+    presets.find((x) => x.name === p.name && x.adapter === p.adapter) ||
+    presets.find((x) => x.adapter === p.adapter)
   async function save() {
     if (remove) await api("connections/" + p.id, undefined, "DELETE")
     else await api("connections", p)
@@ -356,6 +369,33 @@ function Form({ original, hint, close }: { original: Connection; hint: string; c
       load(false)
     }
   }
+  const nameField = (
+    <Field label="Connection name">
+      <input value={p.name} required onChange={(e) => update("name", e.target.value)} />
+    </Field>
+  )
+  const keyField = !cli && !p.copyKeyFrom && (
+    <Field
+      label={"API key" + (p.hasKey ? " · saved" : "")}
+      hint={
+        p.hasKey
+          ? "Leave blank to keep the saved key."
+          : router
+            ? "Required even for free models."
+            : "Optional for local servers. Stored with Windows encryption."
+      }
+    >
+      <input
+        type="password"
+        required={router && !p.hasKey && !remove}
+        autoComplete="off"
+        value={p.key || ""}
+        disabled={p.clear}
+        onChange={(e) => update("key", e.target.value)}
+        placeholder={p.hasKey ? "••••••••" : router ? "OpenRouter API key" : "Optional"}
+      />
+    </Field>
+  )
   return (
     <Modal
       title={original.id ? "Edit connection" : "Connect " + original.name}
@@ -369,10 +409,18 @@ function Form({ original, hint, close }: { original: Connection; hint: string; c
           save().catch(error)
         }}
       >
-        <Field label="Connection name">
-          <input value={p.name} required onChange={(e) => update("name", e.target.value)} />
-        </Field>
-        {!cli && (
+        {router ? (
+          <>
+            <OpenRouterFields p={p} set={set} />
+            <div className="two">
+              {nameField}
+              {keyField}
+            </div>
+          </>
+        ) : (
+          nameField
+        )}
+        {!cli && !router && (
           <Field
             label={cmd ? "Program path" : custom ? "Full endpoint" : "Base URL"}
             hint={
@@ -419,50 +467,38 @@ function Form({ original, hint, close }: { original: Connection; hint: string; c
             </p>
           </>
         )}
-        {!cli && (
-          <Field
-            label={"API key" + (p.hasKey ? " · saved" : "")}
-            hint={
-              p.hasKey
-                ? "Leave blank to keep the saved key."
-                : "Optional for local servers. Stored with Windows encryption."
-            }
-          >
-            <input
-              type="password"
-              autoComplete="off"
-              value={p.key || ""}
-              disabled={p.clear}
-              onChange={(e) => update("key", e.target.value)}
-              placeholder={p.hasKey ? "••••••••" : "Optional"}
-            />
-          </Field>
-        )}
+        {!router && keyField}
         {p.hasKey && (
           <label className="check">
             <input type="checkbox" checked={!!p.clear} onChange={(e) => update("clear", e.target.checked)} />
             Remove saved key
           </label>
         )}
-        <div className="row end">
-          <Field label="Model ID">
-            <input
-              list="modelOptions"
-              required={!cli && !cmd && !custom && p.adapter !== "ollama"}
-              placeholder={
-                cli ? "Use CLI default" : p.adapter === "ollama" ? "First downloaded model" : "Enter model ID"
-              }
-              value={p.model}
-              onChange={(e) => update("model", e.target.value)}
-            />
-          </Field>
-          {!cli && !cmd && !custom && (
-            <button type="button" disabled={loading || !p.endpoint} onClick={discover}>
-              {loading ? <LoaderCircle className="spin" /> : <Cable />}
-              {p.adapter === "eleven" ? "Find voices" : "Find models"}
-            </button>
-          )}
-        </div>
+        {!router && (
+          <div className="row end">
+            <Field label="Model ID">
+              <input
+                list="modelOptions"
+                required={!cli && !cmd && !custom && p.adapter !== "ollama"}
+                placeholder={
+                  cli
+                    ? "Use CLI default"
+                    : p.adapter === "ollama"
+                      ? "First downloaded model"
+                      : "Enter model ID"
+                }
+                value={p.model}
+                onChange={(e) => update("model", e.target.value)}
+              />
+            </Field>
+            {!cli && !cmd && !custom && (
+              <button type="button" disabled={loading || !p.endpoint} onClick={discover}>
+                {loading ? <LoaderCircle className="spin" /> : <Cable />}
+                {p.adapter === "eleven" ? "Find voices" : "Find models"}
+              </button>
+            )}
+          </div>
+        )}
         {models &&
           p.adapter !== "eleven" &&
           (models.length ? (
@@ -479,7 +515,7 @@ function Form({ original, hint, close }: { original: Connection; hint: string; c
           ) : (
             <Empty>No models found</Empty>
           ))}
-        {speech && (
+        {speech && !router && (
           <Field label="Voice IDs" hint="Comma-separated. Each appears in Voice library and Voice cast.">
             <textarea value={p.voices} rows={2} required onChange={(e) => update("voices", e.target.value)} />
           </Field>
@@ -537,7 +573,11 @@ function Form({ original, hint, close }: { original: Connection; hint: string; c
           <button type="button" onClick={close}>
             Cancel
           </button>
-          <button className="primary" disabled={busy || loading}>
+          <button
+            className="primary"
+            formNoValidate={remove}
+            disabled={busy || loading || (router && !remove && !p.model.trim())}
+          >
             <Check />
             {remove ? "Confirm removal" : "Save connection"}
           </button>

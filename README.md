@@ -45,6 +45,8 @@ To choose a narrator before importing a book, start with **Compare voices** in t
 
 **Connections** manages language models and voices separately. Mix a signed-in CLI for analysis with local voices, or a locally hosted language model with remote speech. The [connection guide](docs/connections.md) covers the CLI, API key, OpenAI-compatible, Ollama, custom HTTP and local command options.
 
+For [OpenRouter speech](docs/connections.md#openrouter-speech), choose **Connections → Add connection → Generate speech → OpenRouter**. Compare prices per character, pick a model and add voices to your library. Folio shows an estimated cost for the selected text before you record.
+
 Imports stay on this machine. Using a connection can send text to that service and consume plan allowances or API credits. Folio asks before a connected run and never falls back to a paid service. Model discovery contacts the endpoint you specify. Use only trusted programs and servers.
 
 ### Files and recovery
