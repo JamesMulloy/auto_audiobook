@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react"
 import {
   Plus,
   ArrowRight,
@@ -12,6 +12,8 @@ import {
   Search,
   Check,
   Headphones,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react"
 import { BlindAudition } from "./Audition"
 import {
@@ -34,13 +36,84 @@ import {
   type Lines,
 } from "./core"
 
+const pageSize = 48
+const previewLine = "When the tide turned, the whole town could hear the bell."
+
+function SaveModal({ saving, children, ...props }: ComponentProps<typeof Modal> & { saving: boolean }) {
+  const fields = useRef<HTMLFieldSetElement>(null)
+  useLayoutEffect(() => {
+    if (!saving) return
+    // Repeated Escape presses can produce a non-cancelable native close request.
+    const dialog = fields.current?.closest("dialog")
+    dialog?.setAttribute("closedby", "none")
+    return () => dialog?.removeAttribute("closedby")
+  }, [saving])
+  return (
+    <Modal {...props}>
+      <fieldset ref={fields} className="stack" disabled={saving}>
+        {children}
+      </fieldset>
+    </Modal>
+  )
+}
+
+function useDialogSave(close: () => void) {
+  const { busy, refresh, error } = useApp()
+  const pending = useRef(false)
+  const [saving, setSaving] = useState(false)
+  function dismiss() {
+    if (!pending.current) close()
+  }
+  async function save<T>(write: () => Promise<T>, onSaved?: (result: T) => void) {
+    if (busy || pending.current) return
+    pending.current = true
+    setSaving(true)
+    let result: T
+    try {
+      result = await write()
+    } catch (reason) {
+      pending.current = false
+      setSaving(false)
+      error(reason)
+      return
+    }
+    // A failed refresh must not offer to repeat an already committed write.
+    try {
+      await refresh()
+    } catch (reason) {
+      close()
+      error(
+        "Changes saved, but the view could not refresh. " +
+          (reason instanceof Error ? reason.message : String(reason)),
+      )
+      return
+    }
+    close()
+    onSaved?.(result)
+  }
+  return { saving, dismiss, save }
+}
+
 export function Cast() {
   const book = useBook(),
-    { navigate } = useApp()
+    { navigate, setup } = useApp()
   const [batch, batchMode] = useState(false)
   const [edit, set] = useState<Actor>(),
-    [query, find] = useState("")
-  const { setup } = useApp()
+    [query, find] = useState(""),
+    [filter, setFilter] = useState(""),
+    [limit, show] = useState(pageSize)
+  const voices = new Map(setup.voices.map((v) => [v.id, v]))
+  const counts = new Map<string, number>()
+  for (const a of book.actors) counts.set(a.voice, (counts.get(a.voice) || 0) + 1)
+  const terms = query.trim().toLowerCase().split(/\s+/)
+  const roles = book.actors.filter((a) => {
+    const v = voices.get(a.voice)
+    if (filter === "missing" && v?.available) return false
+    if (filter === "shared" && counts.get(a.voice) === 1) return false
+    if (filter === "speaking" && !a.n) return false
+    const description = [a.name, a.aliases, v?.name, v && engine(v.engine)].join(" ").toLowerCase()
+    return terms.every((term) => description.includes(term))
+  })
   return (
     <>
       <header>
@@ -49,7 +122,7 @@ export function Cast() {
           <p>
             {book.solo
               ? "Your character voices are saved for full cast mode."
-              : "Choose a voice for each speaker. Locked takes stay as recorded."}
+              : "Edit a role to hear its lines and compare voices. Locked takes stay as recorded."}
           </p>
         </div>
         <div className="row">
@@ -75,57 +148,97 @@ export function Cast() {
           </button>
         </div>
       )}
-      <div className="between view-header">
-        <label className="search">
-          <Search />
-          <input
-            type="search"
-            placeholder="Find a character"
-            value={query}
-            onChange={(e) => find(e.target.value)}
-          />
-        </label>
+      <div className="between view-header wrap">
+        <div className="row wrap">
+          <label className="search">
+            <Search />
+            <input
+              type="search"
+              placeholder="Find a character"
+              aria-label="Find a character, alias, voice or engine"
+              value={query}
+              onChange={(e) => {
+                find(e.target.value)
+                show(pageSize)
+              }}
+            />
+          </label>
+          <select
+            className="compact"
+            aria-label="Filter roles"
+            value={filter}
+            onChange={(e) => {
+              setFilter(e.target.value)
+              show(pageSize)
+            }}
+          >
+            <option value="">All roles</option>
+            <option value="speaking">With lines</option>
+            <option value="shared">Shared voice</option>
+            <option value="missing">Unavailable voice</option>
+          </select>
+          <small role="status">
+            {n(Math.min(roles.length, limit))} of {n(roles.length)} {roles.length === 1 ? "role" : "roles"}
+          </small>
+        </div>
         <button className="ghost" onClick={() => navigate("Voices")}>
           Explore voices
           <ArrowRight />
         </button>
       </div>
       <div className="cast-list panel">
-        {book.actors
-          .filter((a) => (a.name + " " + a.aliases).toLowerCase().includes(query.toLowerCase()))
-          .map((a) => {
-            const v = setup.voices.find((v) => v.id === a.voice)
-            return (
-              <div className="cast-row" key={a.id}>
-                <div className="person">
-                  <Avatar name={a.name} />
-                  <div>
-                    <strong>{a.name}</strong>
-                    <small>
-                      {n(a.n)} {a.n === 1 ? "line" : "lines"}
-                      {a.aliases ? " · " + a.aliases : ""}
-                    </small>
-                  </div>
+        {!roles.length && (
+          <Empty>
+            <h3>No matching roles</h3>
+            <button
+              onClick={() => {
+                find("")
+                setFilter("")
+                show(pageSize)
+              }}
+            >
+              Clear filters
+            </button>
+          </Empty>
+        )}
+        {roles.slice(0, limit).map((a) => {
+          const v = voices.get(a.voice)
+          return (
+            <div className="cast-row" key={a.id}>
+              <div className="person">
+                <Avatar name={a.name} />
+                <div>
+                  <strong>{a.name}</strong>
+                  <small>
+                    {n(a.n)} {a.n === 1 ? "line" : "lines"}
+                    {a.aliases ? " · " + a.aliases : ""}
+                  </small>
                 </div>
-                <div className="person">
-                  <Preview voice={a.voice} actor={a.name} />
-                  <div>
-                    <strong>{v?.name || "Missing voice"}</strong>
-                    <small>
-                      {v
-                        ? engine(v.engine) + " · " + (v.available ? v.detail : "Not installed")
-                        : "Choose another voice"}
-                    </small>
-                  </div>
-                </div>
-                <button className="small" onClick={() => set(a)}>
-                  <Pencil />
-                  Edit role
-                </button>
               </div>
-            )
-          })}
+              <div className="person">
+                <Preview voice={a.voice} actor={a.name} />
+                <div>
+                  <strong>{v?.name || "Missing voice"}</strong>
+                  <small>
+                    {v
+                      ? engine(v.engine) + " · " + (v.available ? v.detail : "Not installed")
+                      : "Choose another voice"}
+                  </small>
+                </div>
+              </div>
+              <button className="small" onClick={() => set(a)}>
+                <Pencil />
+                Edit role
+              </button>
+            </div>
+          )
+        })}
       </div>
+      {roles.length > limit && (
+        <button className="full" onClick={() => show(limit + pageSize)}>
+          Show more roles
+        </button>
+      )}
       {batch && <BatchCast close={() => batchMode(false)} />}
       {edit && <ActorForm actor={edit} close={() => set(undefined)} />}
     </>
@@ -133,7 +246,8 @@ export function Cast() {
 }
 function BatchCast({ close }: { close: () => void }) {
   const book = useBook(),
-    { setup, error, refresh, note, busy } = useApp()
+    { setup, note, busy } = useApp()
+  const { saving, dismiss, save } = useDialogSave(close)
   const voices = setup.voices.filter((v) => v.available)
   const [single, mode] = useState(false),
     [selected, select] = useState(voices[0]?.id || ""),
@@ -144,17 +258,18 @@ function BatchCast({ close }: { close: () => void }) {
   for (const v of voices) groups.set(key(v.id), engine(v.engine))
   const [group, choose] = useState(key(selected))
   const pool = voices.filter((v) => key(v.id) === group)
-  async function apply() {
-    const count = await api<number>("books/" + book.id + "/recast", {
-      voices: single ? [selected] : pool.map((v) => v.id),
-      keep_narrator: keep,
-    })
-    await refresh()
-    note("Updated " + count + " roles. Locked recordings were kept.")
-    close()
+  function apply() {
+    void save(
+      () =>
+        api<number>("books/" + book.id + "/recast", {
+          voices: single ? [selected] : pool.map((v) => v.id),
+          keep_narrator: keep,
+        }),
+      (count) => note("Updated " + count + " roles. Locked recordings were kept."),
+    )
   }
   return (
-    <Modal title="Recast this book" close={close}>
+    <SaveModal saving={saving} title="Recast this book" close={dismiss}>
       <div className="tabs">
         <button className={!single ? "selected" : ""} onClick={() => mode(false)}>
           Full cast
@@ -195,126 +310,268 @@ function BatchCast({ close }: { close: () => void }) {
         generated until you record.
       </p>
       <div className="actions">
-        <button onClick={close}>Cancel</button>
-        <button className="primary" disabled={busy || !voices.length} onClick={() => apply().catch(error)}>
-          Apply to book
+        <button onClick={dismiss}>Cancel</button>
+        <button className="primary" disabled={busy || !voices.length} onClick={apply}>
+          {saving ? "Applying…" : "Apply to book"}
         </button>
       </div>
-    </Modal>
+    </SaveModal>
   )
 }
-function ActorForm({ actor: a, close }: { actor: Actor; close: () => void }) {
-  const book = useBook(),
-    { refresh, busy, error, setup } = useApp()
-  const [draft, set] = useState(a),
-    [target, merge] = useState("")
-  const fixed = ["Narrator", "Unknown"].includes(a.name)
-  const sample = useLoad(
-    () => api<Lines>("books/" + book.id + "/lines" + qs({ actor: a.name, limit: 1 })),
-    [a.name],
-  )
-  const voice = setup.voices.find((v) => v.id === draft.voice)
-  async function save() {
-    if (target) await api("books/" + book.id + "/merge" + qs({ actor: a.id, target }), {})
-    else await api("books/" + book.id + "/cast" + qs({ actor: a.id }), draft)
-    await refresh()
-    close()
-  }
+function RolePreview({
+  actor,
+  draft,
+  compare,
+}: {
+  actor: Actor
+  draft: Actor
+  compare: (text: string) => void
+}) {
+  const book = useBook()
+  const { busy, setup } = useApp()
+  const [query, search] = useState("")
+  const [offset, move] = useState(0)
+  const [result, loaded] = useState<{ path: string; lines?: Lines }>()
+  const path =
+    actor.id && actor.n > 0
+      ? "books/" + book.id + "/lines" + qs({ actor: actor.name, q: query.trim(), offset, limit: 1 })
+      : ""
+  useEffect(() => {
+    if (!path) return
+    let ignore = false
+    const timer = window.setTimeout(
+      () => {
+        api<Lines>(path).then(
+          (lines) => {
+            if (!ignore) loaded({ path, lines })
+          },
+          () => {
+            if (!ignore) loaded({ path })
+          },
+        )
+      },
+      query.trim() ? 200 : 0,
+    )
+    return () => {
+      ignore = true
+      window.clearTimeout(timer)
+    }
+  }, [path, query])
+  const current = result?.path === path ? result : undefined
+  const line = current?.lines?.items[0]
+  const total = current?.lines?.total || 0
+  const text = !path ? previewLine : line?.kind === "silence" ? "" : line?.text.trim().slice(0, 300) || ""
   return (
-    <Modal title={a.id ? "Edit role" : "New character"} close={close}>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          save().catch(error)
-        }}
-      >
-        <div className="two">
-          <Field label="Name">
+    <div className="well stack">
+      {path && actor.n > 1 && (
+        <div className="between wrap">
+          <label className="search">
+            <Search />
             <input
-              disabled={fixed}
-              required
-              value={draft.name}
-              onChange={(e) => set({ ...draft, name: e.target.value })}
+              type="search"
+              aria-label="Search this role’s lines"
+              placeholder="Find a line"
+              value={query}
+              onChange={(e) => {
+                search(e.target.value)
+                move(0)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.preventDefault()
+              }}
             />
-          </Field>
-          <Field label="Aliases" hint="Separate names with commas.">
-            <input value={draft.aliases} onChange={(e) => set({ ...draft, aliases: e.target.value })} />
-          </Field>
+          </label>
+          <div className="row">
+            <button
+              type="button"
+              className="icon"
+              aria-label="Previous line"
+              disabled={!offset}
+              onClick={() => move(offset - 1)}
+            >
+              <ChevronLeft />
+            </button>
+            <small>{current ? n(total ? offset + 1 : 0) + " of " + n(total) : "…"}</small>
+            <button
+              type="button"
+              className="icon"
+              aria-label="Next line"
+              disabled={offset + 1 >= total}
+              onClick={() => move(offset + 1)}
+            >
+              <ChevronRight />
+            </button>
+          </div>
         </div>
-        <Field label="Voice">
-          <VoiceSelect value={draft.voice} onChange={(voice) => set({ ...draft, voice })} />
-        </Field>
-        <Field label="Direction" hint="Only voices that support acting instructions use this note.">
-          <input
-            value={draft.direction}
-            onChange={(e) => set({ ...draft, direction: e.target.value })}
-            placeholder="Warm and measured, with a dry wit"
-          />
-        </Field>
-        <Field label={"Speaking speed · " + draft.rate.toFixed(2) + "×"}>
-          <input
-            type="range"
-            min=".7"
-            max="1.4"
-            step=".05"
-            value={draft.rate}
-            onChange={(e) => set({ ...draft, rate: +e.target.value })}
-          />
-        </Field>
-        <div className="well row">
-          <Preview
-            voice={draft.voice}
-            actor={a.name}
-            data={{ rate: draft.rate, direction: draft.direction }}
-            text={sample?.items[0]?.text}
-          />
-          <p>{sample?.items[0]?.text || "Listen to a voice sample"}</p>
-        </div>
-        {a.id && !fixed && (
-          <details>
-            <summary>Merge a duplicate character</summary>
-            <Field label="Move all lines and aliases to">
-              <select value={target} onChange={(e) => merge(e.target.value)}>
-                <option value="">Keep separate</option>
-                {book.actors
-                  .filter((x) => x.id !== a.id && x.name !== "Unknown")
-                  .map((x) => (
-                    <option key={x.id} value={x.id}>
-                      {x.name}
-                    </option>
-                  ))}
-              </select>
-            </Field>
-            {target && <p>This removes {a.name} as a separate role and cannot be undone.</p>}
-          </details>
+      )}
+      <div aria-live="polite">
+        {line && (
+          <small>
+            {line.title}
+            {line.text.trim().length > 300 && " · First 300 characters"}
+          </small>
         )}
-        {a.id && book.actors.find((actor) => actor.id === a.id)?.voice !== draft.voice && (
-          <small>Saving a new voice clears this role’s unlocked takes. Locked takes stay as recorded.</small>
+        <p className="serif">
+          {text ||
+            (!current
+              ? "Loading passage…"
+              : !current.lines
+                ? "Couldn’t load this passage."
+                : !line
+                  ? "No matching lines."
+                  : "This line is silent.")}
+        </p>
+      </div>
+      <div className="row wrap">
+        <Preview
+          voice={draft.voice}
+          actor={actor.name}
+          text={text}
+          label={path ? "Hear line" : "Hear sample"}
+          data={{ rate: draft.rate, direction: draft.direction, line: line?.id }}
+        />
+        {setup.voices.filter((v) => v.available).length >= 2 && (
+          <button type="button" disabled={busy || !text} onClick={() => compare(text)}>
+            <Headphones />
+            Compare voices
+          </button>
         )}
-        <div className="actions">
-          <button type="button" onClick={close}>
-            Cancel
-          </button>
-          <button disabled={busy || (!voice?.available && !target)} className="primary">
-            {target ? "Merge roles" : "Save role"}
-          </button>
-        </div>
-      </form>
-    </Modal>
+      </div>
+    </div>
   )
 }
 
-const previewLine = "When the tide turned, the whole town could hear the bell."
+function ActorForm({ actor: a, close }: { actor: Actor; close: () => void }) {
+  const book = useBook(),
+    { busy, setup, stop } = useApp()
+  const { saving, dismiss, save } = useDialogSave(close)
+  const [draft, set] = useState(a),
+    [target, merge] = useState(""),
+    [audition, compare] = useState("")
+  const fixed = ["Narrator", "Unknown"].includes(a.name)
+  const saved = book.actors.find((actor) => actor.id === a.id)
+  const changed =
+    saved && (saved.voice !== draft.voice || saved.rate !== draft.rate || saved.direction !== draft.direction)
+  const voice = setup.voices.find((v) => v.id === draft.voice)
+  function write() {
+    if (target) return api("books/" + book.id + "/merge" + qs({ actor: a.id, target }), {})
+    return api("books/" + book.id + "/cast" + qs({ actor: a.id }), draft)
+  }
+  return (
+    <>
+      <SaveModal saving={saving} title={a.id ? "Edit role" : "New character"} close={dismiss}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            void save(write)
+          }}
+        >
+          <div className="two">
+            <Field label="Name">
+              <input
+                disabled={fixed}
+                required
+                value={draft.name}
+                onChange={(e) => set({ ...draft, name: e.target.value })}
+              />
+            </Field>
+            <Field label="Aliases" hint="Separate names with commas.">
+              <input value={draft.aliases} onChange={(e) => set({ ...draft, aliases: e.target.value })} />
+            </Field>
+          </div>
+          <Field label="Voice">
+            <VoiceSelect value={draft.voice} onChange={(voice) => set({ ...draft, voice })} />
+          </Field>
+          <Field label="Direction" hint="Only voices that support acting instructions use this note.">
+            <input
+              value={draft.direction}
+              onChange={(e) => set({ ...draft, direction: e.target.value })}
+              placeholder="Warm and measured, with a dry wit"
+            />
+          </Field>
+          <Field label={"Speaking speed · " + draft.rate.toFixed(2) + "×"}>
+            <input
+              type="range"
+              min=".7"
+              max="1.4"
+              step=".05"
+              value={draft.rate}
+              onChange={(e) => set({ ...draft, rate: +e.target.value })}
+            />
+          </Field>
+          <RolePreview
+            actor={a}
+            draft={draft}
+            compare={(text) => {
+              stop()
+              compare(text)
+            }}
+          />
+          {a.id && !fixed && (
+            <details>
+              <summary>Merge a duplicate character</summary>
+              <Field label="Move all lines, aliases and notes to">
+                <select value={target} onChange={(e) => merge(e.target.value)}>
+                  <option value="">Keep separate</option>
+                  {book.actors
+                    .filter((x) => x.id !== a.id && x.name !== "Unknown")
+                    .map((x) => (
+                      <option key={x.id} value={x.id}>
+                        {x.name}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+              {target && <p>This removes {a.name} as a separate role and cannot be undone.</p>}
+            </details>
+          )}
+          {!target && changed && (!book.solo || a.name === "Narrator") && (
+            <small>
+              Saving clears {book.solo ? "the whole book’s" : "this role’s"} unlocked takes. Locked takes stay
+              as recorded.
+            </small>
+          )}
+          <div className="actions">
+            <button type="button" onClick={dismiss}>
+              Cancel
+            </button>
+            <button disabled={busy || (!voice?.available && !target)} className="primary">
+              {saving ? "Saving…" : target ? "Merge roles" : "Save role"}
+            </button>
+          </div>
+        </form>
+      </SaveModal>
+      {audition && (
+        <BlindAudition
+          initialText={audition}
+          close={() => compare("")}
+          chooseLabel={"Try as " + (draft.name.trim() || "this character")}
+          chooseNarrator={(voice) => {
+            set((previous) => ({ ...previous, voice }))
+            compare("")
+          }}
+        />
+      )}
+    </>
+  )
+}
 
 export function VoiceLibrary() {
   const { setup, navigate, busy, play, book, stop, refresh, error, note } = useApp()
   const narrator = book?.actors.find((a) => a.name === "Narrator")
   const [group, choose] = useState(""),
     [q, filter] = useState(""),
+    [limit, show] = useState(pageSize),
     [mode, open] = useState(""),
     [text, type] = useState(previewLine),
     [draft, cast] = useState<Actor>()
   const available = setup.voices.filter((v) => v.available)
+  const terms = q.trim().toLowerCase().split(/\s+/)
+  const matches = available.filter((v) => {
+    if (group && v.engine !== group) return false
+    const description = [v.name, v.detail, engine(v.engine)].join(" ").toLowerCase()
+    return terms.every((term) => description.includes(term))
+  })
   const preferred = available.find((v) => v.id === setup.preferred_narrator)
   async function resetNarrator() {
     await api("preferred-narrator", { voice: "" })
@@ -377,21 +634,28 @@ export function VoiceLibrary() {
           <input value={text} maxLength={300} onChange={(e) => type(e.target.value)} />
         </Field>
       </div>
-      <div className="between view-header">
-        <div className="row">
+      <div className="between view-header wrap">
+        <div className="row wrap">
           <label className="search">
             <Search />
             <input
               type="search"
               placeholder="Search voices"
-              onChange={(e) => filter(e.target.value)}
+              aria-label="Search voices"
+              onChange={(e) => {
+                filter(e.target.value)
+                show(pageSize)
+              }}
               value={q}
             />
           </label>
           <select
             aria-label="Voice engine"
             value={group}
-            onChange={(e) => choose(e.target.value)}
+            onChange={(e) => {
+              choose(e.target.value)
+              show(pageSize)
+            }}
             className="compact"
           >
             <option value="">All engines</option>
@@ -401,6 +665,10 @@ export function VoiceLibrary() {
               </option>
             ))}
           </select>
+          <small role="status">
+            {n(Math.min(matches.length, limit))} of {n(matches.length)}{" "}
+            {matches.length === 1 ? "voice" : "voices"}
+          </small>
         </div>
         <button className="ghost" onClick={() => navigate("Connections")}>
           <Plus />
@@ -408,29 +676,44 @@ export function VoiceLibrary() {
         </button>
       </div>
       <div className="voices-grid">
-        {available
-          .filter(
-            (v) =>
-              (!group || v.engine === group) &&
-              (v.name + " " + v.detail + " " + engine(v.engine)).toLowerCase().includes(q.toLowerCase()),
-          )
-          .map((v) => (
-            <div key={v.id} className="voicecard panel">
-              <div className="between">
-                <span className="eyebrow">{engine(v.engine)}</span>
-                <Preview voice={v.id} text={text} />
-              </div>
-              <h3>{v.name}</h3>
-              <p>{v.detail}</p>
-              {v.audio && (
-                <button className="link small" onClick={() => play([{ audio: v.audio!, text: v.name }])}>
-                  <Play />
-                  Original sample
-                </button>
-              )}
+        {matches.slice(0, limit).map((v) => (
+          <div key={v.id} className="voicecard panel">
+            <div className="between">
+              <span className="eyebrow">{engine(v.engine)}</span>
+              <Preview voice={v.id} text={text} />
             </div>
-          ))}
+            <h3>{v.name}</h3>
+            <p>{v.detail}</p>
+            {v.audio && (
+              <button className="link small" onClick={() => play([{ audio: v.audio!, text: v.name }])}>
+                <Play />
+                Original sample
+              </button>
+            )}
+          </div>
+        ))}
       </div>
+      {matches.length > limit && (
+        <button className="full" onClick={() => show(limit + pageSize)}>
+          Show more voices
+        </button>
+      )}
+      {!matches.length && (
+        <Empty>
+          <h3>{available.length ? "No matching voices" : "No voices available"}</h3>
+          {available.length > 0 && (
+            <button
+              onClick={() => {
+                filter("")
+                choose("")
+                show(pageSize)
+              }}
+            >
+              Clear filters
+            </button>
+          )}
+        </Empty>
+      )}
       {(!setup.clone || !setup.design) && (
         <p className="well">
           {!setup.clone && "Import samples with Breeze, Fish Audio or Qwen Base. "}
@@ -460,7 +743,8 @@ export function VoiceLibrary() {
 }
 
 function CreateVoice({ design, close }: { design: boolean; close: () => void }) {
-  const { setup, run, refresh, error, busy, play } = useApp()
+  const { setup, run, error, busy, play } = useApp()
+  const { saving, dismiss, save } = useDialogSave(close)
   const [file, select] = useState<File>()
   const designers = setup.design_engines ?? ["qwen"]
   const references = setup.reference_engines ?? ["qwen"]
@@ -475,21 +759,22 @@ function CreateVoice({ design, close }: { design: boolean; close: () => void }) 
       await run({ kind: "design", ...Object.fromEntries(data), seed: Math.floor(Math.random() * 100000) })
     } else if (file) {
       data.set("file", file)
-      const result = await api<{ audio: string; message: string }>("voices", data)
-      await refresh()
-      close()
-      play([{ audio: result.audio, text: result.message }])
+      await save(
+        () => api<{ audio: string; message: string }>("voices", data),
+        (result) => play([{ audio: result.audio, text: result.message }]),
+      )
     }
   }
   return (
-    <Modal
+    <SaveModal
+      saving={saving}
       title={design ? "Design a voice" : "Import a voice sample"}
       subtitle={
         design
           ? `Create a reusable sample on this PC${designers.length === 1 ? " with " + engine(designers[0]) : ""}.`
           : "Choose a clean recording of one speaker. Only the first 25 seconds are saved on this PC."
       }
-      close={close}
+      close={dismiss}
     >
       <form
         onSubmit={(e) => {
@@ -560,16 +845,16 @@ function CreateVoice({ design, close }: { design: boolean; close: () => void }) 
           </>
         )}
         <div className="actions">
-          <button type="button" onClick={close}>
+          <button type="button" onClick={dismiss}>
             Cancel
           </button>
           <button className="primary" disabled={busy || (!design && !file)}>
             <Mic2 />
-            {design ? "Create & listen" : "Save reference"}
+            {saving ? "Saving…" : design ? "Create & listen" : "Save reference"}
           </button>
         </div>
       </form>
-    </Modal>
+    </SaveModal>
   )
 }
 
@@ -670,7 +955,8 @@ export function Words() {
 }
 export function WordForm({ entry, line, close }: { entry?: Partial<Word>; line?: Line; close: () => void }) {
   const book = useBook(),
-    { busy, error, refresh } = useApp()
+    { busy } = useApp()
+  const { saving, dismiss, save } = useDialogSave(close)
   const [w, set] = useState<Word>({
     word: "",
     scope: line ? "line" : "book",
@@ -686,18 +972,16 @@ export function WordForm({ entry, line, close }: { entry?: Partial<Word>; line?:
   const [remove, ask] = useState(false)
   const update = (k: string, v: string) => set({ ...w, [k]: v })
   const valid = w.word.trim() && (w.fallback.trim() || w.ipa.trim())
-  async function save() {
-    if (remove) await api("words/" + w.id, undefined, "DELETE")
-    else await api("books/" + book.id + "/words", w)
-    await refresh()
-    close()
+  function write() {
+    if (remove) return api("words/" + w.id, undefined, "DELETE")
+    return api("books/" + book.id + "/words", w)
   }
   return (
-    <Modal title={entry?.id ? "Edit pronunciation" : "Add pronunciation"} close={close}>
+    <SaveModal saving={saving} title={entry?.id ? "Edit pronunciation" : "Add pronunciation"} close={dismiss}>
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          save().catch(error)
+          void save(write)
         }}
       >
         {line && <p className="well">{line.text}</p>}
@@ -773,15 +1057,15 @@ export function WordForm({ entry, line, close }: { entry?: Partial<Word>; line?:
               {remove ? "Keep word" : "Remove"}
             </button>
           )}
-          <button type="button" onClick={close}>
+          <button type="button" onClick={dismiss}>
             Cancel
           </button>
           <button className="primary" disabled={!valid || busy || (w.scope === "actor" && !w.actor)}>
             <Check />
-            {remove ? "Confirm removal" : "Save word"}
+            {saving ? "Saving…" : remove ? "Confirm removal" : "Save word"}
           </button>
         </div>
       </form>
-    </Modal>
+    </SaveModal>
   )
 }

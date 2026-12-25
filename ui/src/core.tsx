@@ -40,7 +40,16 @@ export const duration = (t: number) => {
 }
 export const n = (value: number) => value.toLocaleString("en-US")
 export type Page =
-  "Library" | "Overview" | "Script" | "Voice cast" | "Pronunciations" | "Export" | "Voices" | "Connections"
+  | "Library"
+  | "Overview"
+  | "Script"
+  | "Voice cast"
+  | "Pronunciations"
+  | "Notebook"
+  | "Export"
+  | "Voices"
+  | "Connections"
+  | "Assistant"
 export type SpeechPrice = {
   perCharacter: number
   basis: "free" | "character" | "byte" | "second" | "token"
@@ -117,8 +126,16 @@ export type Actor = {
   rate: number
   n: number
 }
-export type Stats = { total: number; ready: number; flagged: number; chars: number; seconds: number }
+export type Stats = {
+  total: number
+  ready: number
+  flagged: number
+  chars: number
+  seconds: number
+  pending_chars: number
+}
 export type Chapter = Stats & { id: string; idx: number; title: string }
+export const estimatedDuration = (stats: Stats) => stats.seconds + stats.pending_chars / 14
 export type Summary = {
   id: string
   title: string
@@ -166,6 +183,7 @@ export type Lines = { total: number; items: Line[] }
 export type Approval = {
   ids: string[]
   message: string
+  changes?: { line: string; before: string; after: string; number: number; idx: number; text: string }[]
   byProvider?: Record<string, SpeechUsage>
 }
 export type Job = {
@@ -186,6 +204,7 @@ export type Job = {
   assistant?: boolean
   assistantRevision?: number
   clips?: { voice: string; audio: string }[]
+  scene?: { audio: string; seconds: number }
   approval?: Approval
 }
 export type Request = {
@@ -229,6 +248,7 @@ export type Model = {
   note: (message: string, error?: boolean) => void
   error: (reason: unknown) => void
   play: (clips: PlayItem[], title?: string) => void
+  beginPlayback: () => () => boolean
   stop: () => void
 }
 export const Context = createContext<Model>(null!)
@@ -244,12 +264,13 @@ export function suggestSpeechCheck(book: Book) {
 }
 
 export function useChapterPlayer() {
-  const { run, play } = useApp()
+  const { run, play, beginPlayback } = useApp()
   const book = useBook()
   return async (chapter: Chapter, limit = 0) => {
+    const current = beginPlayback()
     if (chapter.ready !== chapter.total) {
       const job = await run({ kind: "record", book: book.id, chapter: chapter.id, limit }, { noPlay: true })
-      if (!job) return
+      if (!job || !current()) return
     }
     const clips: Line[] = []
     do {
@@ -259,6 +280,7 @@ export function useChapterPlayer() {
           "/lines" +
           qs({ chapter: chapter.id, limit: limit || 250, offset: clips.length }),
       )
+      if (!current()) return
       clips.push(...page.items)
       if (limit || clips.length >= page.total || page.items.length === 0) break
     } while (true)
@@ -274,8 +296,9 @@ export function stats(chapters: Chapter[]): Stats {
       flagged: t.flagged + c.flagged,
       seconds: t.seconds + c.seconds,
       chars: t.chars + c.chars,
+      pending_chars: t.pending_chars + c.pending_chars,
     }),
-    { total: 0, ready: 0, flagged: 0, seconds: 0, chars: 0 },
+    { total: 0, ready: 0, flagged: 0, seconds: 0, chars: 0, pending_chars: 0 },
   )
 }
 export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {

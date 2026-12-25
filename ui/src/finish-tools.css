@@ -1,0 +1,44 @@
+.export-grid .padded {
+  gap: 14px;
+}
+.export-summary,
+.export-usage {
+  display: grid;
+  gap: 7px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.export-summary .row {
+  gap: 5px;
+}
+.export-usage {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.export-usage .speech-rate {
+  font-size: 13px;
+}
+@media (min-width: 900px) and (max-width: 990px) {
+  .content.export {
+    padding-top: 20px;
+  }
+  .export header {
+    margin-bottom: 16px;
+  }
+  .export-summary .between {
+    gap: 4px;
+  }
+  .export .export-grid {
+    grid-template-columns: minmax(0, 0.93fr) minmax(0, 1.07fr);
+  }
+  .export-grid .padded {
+    gap: 10px;
+    padding: 14px;
+  }
+  .export-grid .formats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+    overflow-wrap: anywhere;
+  }
+}

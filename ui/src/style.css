@@ -1328,6 +1328,22 @@ dialog::backdrop {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.speaker-changes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 44vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.speaker-changes li {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.speaker-changes strong {
+  display: block;
+  margin-block: 3px;
+}
 .actions {
   justify-content: flex-end;
   padding-top: 18px;
@@ -1428,6 +1444,17 @@ textarea.serif {
   display: block;
   height: 9px;
   margin-top: 9px;
+}
+.player .player-speed {
+  width: auto;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 1050px) {
+  .player {
+    gap: 10px;
+    padding-inline: 16px;
+  }
 }
 .time {
   font-size: 13px;
@@ -1780,6 +1807,19 @@ dialog .toast {
     gap: 21px;
   }
 }
+@media (max-height: 850px) {
+  aside {
+    padding-block: 20px;
+    gap: 14px;
+  }
+  aside .nav {
+    min-height: 36px;
+    padding-block: 8px;
+  }
+  aside .brand {
+    margin-bottom: 0;
+  }
+}
 @media (max-height: 760px) {
   dialog:has(.audition-take) {
     padding-block: 18px;
@@ -1859,9 +1899,12 @@ dialog .toast {
   }
   aside .nav {
     min-height: 33px;
-    padding-block: 9px;
+    padding-block: 6px;
   }
   .aside-foot {
     display: none;
+  }
+  .navgroup {
+    gap: 2px;
   }
 }

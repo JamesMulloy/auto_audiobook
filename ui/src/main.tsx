@@ -9,6 +9,8 @@ import {
   Languages,
   PackageOpen,
   AudioLines,
+  MessagesSquare,
+  NotebookPen,
   Cable,
   ChevronLeft,
   CircleCheck,
@@ -54,6 +56,8 @@ import { Connections } from "./Connections"
 import { SpeechRate, type SpeechUsage } from "./OpenRouter"
 import { Finish } from "./Finish"
 import { Overview } from "./Overview"
+import { Notebook } from "./Notebook"
+import { Assistant, useAccess } from "./Assistant"
 
 const navIcons = {
   Library: LibraryBig,
@@ -61,6 +65,8 @@ const navIcons = {
   Script: ScrollText,
   "Voice cast": UsersRound,
   Pronunciations: Languages,
+  Notebook: NotebookPen,
+  Assistant: MessagesSquare,
   Export: PackageOpen,
   Voices: AudioLines,
   Connections: Cable,
@@ -86,6 +92,8 @@ function App() {
     [note, setNote] = useState<Note | null>(null)
   const [confirm, setConfirm] = useState<(Approval & { fn: (v: boolean) => void }) | null>(null)
   const bookId = useRef(""),
+    opening = useRef(0),
+    playback = useRef(0),
     latestJob = useRef(""),
     assistantRevision = useRef(0),
     latestRefresh = useRef(0),
@@ -93,20 +101,31 @@ function App() {
   const [player, setPlayer] = useState<{ clips: PlayItem[]; index: number; title: string } | null>(null)
   const [audio] = useState(() => new Audio()),
     [paused, pause] = useState(false),
+    [speed, setSpeed] = useState(1),
     [time, seek] = useState(0),
     [length, setLength] = useState(0)
   const clip = player?.clips[player.index],
     busy = active(job)
   const notify = (message: string, error = false) => setNote({ message, error })
   const error = (reason: unknown) => notify(reason instanceof Error ? reason.message : String(reason), true)
+  const access = useAccess(revision, error)
+  function beginPlayback() {
+    const id = ++playback.current
+    return () => playback.current === id
+  }
   function play(clips: PlayItem[], title = "") {
+    playback.current++
     if (!clips.length) return
     setPlayer({ clips, index: 0, title })
     pause(false)
   }
-  function stop() {
+  function stopAudio() {
     audio.pause()
     setPlayer(null)
+  }
+  function stop() {
+    playback.current++
+    stopAudio()
   }
   function next(inc: number) {
     pause(false)
@@ -115,6 +134,10 @@ function App() {
       return { ...current, index: Math.max(0, current.index + inc) }
     })
   }
+  useEffect(() => {
+    audio.defaultPlaybackRate = speed
+    audio.playbackRate = speed
+  }, [audio, speed, clip])
   useEffect(() => {
     const a = audio
     if (!clip) return
@@ -139,7 +162,8 @@ function App() {
     let timer: number,
       active = true
     const advance = () => {
-      timer = window.setTimeout(() => next(1), clip.pause || 0)
+      const silence = clip.kind === "silence" ? clip.before || 0 : 0
+      timer = window.setTimeout(() => next(1), (silence + (clip.pause || 0)) / audio.playbackRate)
     }
     audio.onended = advance
     if (clip.kind === "silence" || audio.ended) advance()
@@ -149,7 +173,7 @@ function App() {
           audio.play().catch(() => {
             if (active) pause(true)
           }),
-        audio.currentTime > 0 ? 0 : clip.before || 0,
+        audio.currentTime > 0 ? 0 : (clip.before || 0) / audio.playbackRate,
       )
     }
     return () => {
@@ -160,6 +184,7 @@ function App() {
     }
   }, [clip, paused, audio])
   function navigate(p: Page) {
+    opening.current++
     setNote(null)
     setPage(p)
     if (p === "Library") {
@@ -172,7 +197,9 @@ function App() {
     main.current?.scrollTo(0, 0)
   }, [page, book?.id])
   async function open(id: string) {
+    const request = ++opening.current
     const data = await api<Book>("books/" + id)
+    if (request !== opening.current) return
     stop()
     bookId.current = id
     setBook(data)
@@ -226,7 +253,12 @@ function App() {
         j.name,
       )
     else if (j.export) setNote({ message: j.message, folder: j.export })
-    else if (!options?.noPlay && j.name !== "Import book") notify(j.message)
+    else if (
+      j.name === "Book access" ||
+      j.name === "Review speakers" ||
+      (!options?.noPlay && j.name !== "Import book")
+    )
+      notify(j.message)
     options?.then?.(j)
     return j
   }
@@ -333,7 +365,8 @@ function App() {
         )
           return null
       }
-      stop()
+      if (options?.noPlay && data.kind === "record") stopAudio()
+      else stop()
       setNote(null)
       const j = await api<Job>("run", { ...data, confirmed: ids })
       return await follow(j, options, data)
@@ -367,6 +400,7 @@ function App() {
     note: notify,
     error,
     play,
+    beginPlayback,
     stop,
   }
   const item = (p: Page, label?: string) => {
@@ -380,6 +414,9 @@ function App() {
       >
         <Icon />
         {label || p}
+        {p === "Assistant" && !!access.data?.grants.length && (
+          <span className="sharing-dot" title="Sharing book text" aria-label="Sharing book text" />
+        )}
       </button>
     )
   }
@@ -402,6 +439,12 @@ function App() {
       break
     case "Connections":
       content = <Connections />
+      break
+    case "Notebook":
+      content = <Notebook />
+      break
+    case "Assistant":
+      content = <Assistant access={access} />
       break
     case "Export":
       content = <Finish />
@@ -437,7 +480,9 @@ function App() {
               <div className="navgroup">
                 {item("Overview")}
                 <div className="eyebrow">Editing</div>
-                {(["Script", "Voice cast", "Pronunciations", "Export"] as Page[]).map((p) => item(p))}
+                {(["Script", "Voice cast", "Pronunciations", "Notebook", "Export"] as Page[]).map((p) =>
+                  item(p),
+                )}
               </div>
             </>
           ) : (
@@ -447,6 +492,7 @@ function App() {
             <div className="eyebrow">Studio</div>
             {item("Voices", "Voice library")}
             {item("Connections")}
+            {item("Assistant")}
           </div>
           <div className="grow" />
           <div className="aside-foot">
@@ -463,6 +509,44 @@ function App() {
               {content}
             </div>
           </main>
+          {job?.scene && (
+            <div className="taskbar" role="region" aria-label="Scene preview">
+              <Headphones />
+              <div className="grow">
+                <strong>Scene preview · {duration(job.scene.seconds)}</strong>
+                <small>Listen to the cast together. The recorded lines are saved.</small>
+              </div>
+              <button
+                onClick={() => {
+                  if (!job.scene) return
+                  if (clip?.audio === job.scene.audio) pause(!paused)
+                  else play([{ audio: job.scene.audio, text: "Cast preview" }], "Scene preview")
+                }}
+              >
+                {clip?.audio === job.scene.audio && !paused ? (
+                  <>
+                    <Pause />
+                    Pause scene
+                  </>
+                ) : (
+                  <>
+                    <Play />
+                    Play scene
+                  </>
+                )}
+              </button>
+              <button
+                className="icon ghost"
+                aria-label="Dismiss scene"
+                onClick={() => {
+                  if (clip?.audio === job.scene?.audio) stop()
+                  setJob(null)
+                }}
+              >
+                <X />
+              </button>
+            </div>
+          )}
           {job?.clips && (
             <div className="taskbar" role="region" aria-label="Voice samples from chat">
               <Headphones />
@@ -572,6 +656,8 @@ function App() {
                 <input
                   aria-label="Audio position"
                   type="range"
+                  disabled={clip.kind === "silence" || !length}
+                  aria-valuetext={duration(time) + " of " + duration(length)}
                   value={time}
                   onChange={(e) => (audio.currentTime = Number(e.target.value))}
                   step=".01"
@@ -582,6 +668,19 @@ function App() {
               <span className="time">
                 {duration(time)} / {duration(length)}
               </span>
+              <select
+                aria-label="Player speed"
+                title="Playback speed only"
+                className="compact player-speed"
+                value={speed}
+                onChange={(e) => setSpeed(Number(e.target.value))}
+              >
+                {[0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2].map((value) => (
+                  <option key={value} value={value}>
+                    {value}×
+                  </option>
+                ))}
+              </select>
               <button className="icon ghost" onClick={stop} aria-label="Close player">
                 <X />
               </button>
@@ -637,6 +736,21 @@ function ApprovalDialog({
   return (
     <Modal title={title} close={() => decide(false)}>
       <p className="approval-message">{request.message}</p>
+      {request.changes && (
+        <ol className="speaker-changes" aria-label="Proposed speaker changes">
+          {request.changes.map((change) => (
+            <li key={change.line}>
+              <small>
+                Chapter {change.number} · Line {change.idx}
+              </small>
+              <strong>
+                {change.before} → {change.after}
+              </strong>
+              <p>{change.text}</p>
+            </li>
+          ))}
+        </ol>
+      )}
       {!!request.ids.length && (
         <>
           <div className="stack">

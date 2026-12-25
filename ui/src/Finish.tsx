@@ -1,7 +1,22 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { FileAudio, Flag, FolderOpen, Settings2, ArrowRight, CheckCircle2, Clock3 } from "lucide-react"
-import { api, useBook, useApp, stats, n, duration, Progress, OpenFolder, suggestSpeechCheck } from "./core"
+import {
+  api,
+  useBook,
+  useApp,
+  stats,
+  n,
+  duration,
+  estimatedDuration,
+  Progress,
+  OpenFolder,
+  suggestSpeechCheck,
+  qs,
+  type Lines,
+} from "./core"
 import { BookSettings, Cover } from "./Library"
+import { SpeechRate, type SpeechUsage } from "./OpenRouter"
+import "./finish-tools.css"
 const formats = [
   ["m4b", "M4B", "Audiobook with chapters & cover"],
   ["chapters", "Chapter MP3s", "One file per chapter"],
@@ -14,29 +29,134 @@ const formats = [
   ["json", "JSON", "Script, cast & pronunciations"],
   ["csv", "CSV", "Script spreadsheet"],
 ]
+type Usage = { ids: string[]; lines: number; chars: number; byProvider: Record<string, SpeechUsage> }
+
+function RecordingChecks({
+  chapter,
+  formats,
+  missing,
+}: {
+  chapter: string
+  formats: string[]
+  missing: number
+}) {
+  const book = useBook()
+  const { setup, navigate } = useApp()
+  const cast = book.actors.filter((a) => (book.solo ? a.name === "Narrator" : a.n > 0))
+  const connected = cast.some((a) => a.voice.startsWith("external:"))
+  const [usage, estimate] = useState<Usage | null>()
+  const [unavailable, warn] = useState<string | null>()
+
+  useEffect(() => {
+    let active = true
+    const available = new Set(setup.voices.filter((v) => v.available).map((v) => v.id))
+    const absent = new Set(cast.filter((a) => !available.has(a.voice)).map((a) => a.name))
+    // Cast counts cover the whole book. Only warn about a voice needed for a new take.
+    async function checkVoices() {
+      if (!missing || !absent.size) return
+      if (book.solo) return warn("Narrator")
+      const actor = absent.size === 1 ? [...absent][0] : ""
+      let offset = 0
+      while (active) {
+        const page = await api<Lines>(
+          "books/" + book.id + "/lines" + qs({ chapter, actor, offset, limit: 250 }),
+        )
+        if (!active) return
+        const line = page.items.find((l) => !l.audio && l.kind !== "silence" && absent.has(l.speaker))
+        if (line) return warn(line.speaker)
+        offset += page.items.length
+        if (!page.items.length || offset >= page.total) return
+      }
+    }
+    const timer = window.setTimeout(() => {
+      checkVoices().catch(() => active && warn(null))
+      if (connected)
+        api<Usage>("usage", { kind: "export", book: book.id, chapter, formats })
+          .then((result) => active && estimate(result))
+          .catch(() => active && estimate(null))
+    }, 150)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [book, setup, chapter, formats, missing, connected])
+
+  return (
+    <>
+      {unavailable === null && <small>Couldn’t check voice availability.</small>}
+      {unavailable && (
+        <button className="warning banner" onClick={() => navigate("Voice cast")}>
+          Voice unavailable for {unavailable} · Check cast <ArrowRight />
+        </button>
+      )}
+      {connected && (
+        <div className="export-usage" aria-live="polite">
+          {usage === undefined ? (
+            <small>Checking connected speech…</small>
+          ) : usage === null ? (
+            <small>Couldn’t estimate connected speech. Charges may apply.</small>
+          ) : !usage.lines ? (
+            <small>No connected speech needed.</small>
+          ) : (
+            <>
+              <strong>
+                Connected speech · {n(usage.lines)} {usage.lines === 1 ? "line" : "lines"} · {n(usage.chars)}{" "}
+                characters
+              </strong>
+              {usage.ids.map((id) => {
+                const connection = setup.connections.find((p) => p.id === id)
+                return (
+                  <div key={id}>
+                    {connection?.name || id}
+                    {connection?.adapter === "openrouter" ? (
+                      <SpeechRate connection={connection} usage={usage.byProvider?.[id]} />
+                    ) : (
+                      <small> · Provider charges may apply</small>
+                    )}
+                  </div>
+                )
+              })}
+            </>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
 export function Finish() {
   const book = useBook(),
-    { navigate, busy, run, setup, refresh, error } = useApp()
+    { navigate, busy, run, setup, refresh, error, revision } = useApp()
   const storageKey = "export." + book.id
   const saved = JSON.parse(sessionStorage.getItem(storageKey) || "{}")
-  const [scope, set] = useState<string>(saved.scope || ""),
+  const [selection, set] = useState<string>(saved.scope || ""),
     [chosen, choose] = useState<string[]>(saved.formats || ["m4b"]),
+    [starting, start] = useState(false),
     [details, show] = useState(false)
+  const scope = book.chapters.some((c) => c.id === selection) ? selection : ""
+  const locked = busy || starting
   const audit = setup.audit && book.language.toLowerCase() === "english"
   const [checking, check] = useState<boolean>(saved.check_speech ?? suggestSpeechCheck(book))
   function review() {
     sessionStorage.setItem("review." + book.id, "1")
     navigate("Script")
   }
-  function make() {
-    const params = { check_speech: audit && checking, formats: chosen, scope }
-    sessionStorage.setItem(storageKey, JSON.stringify(params))
-    run({ kind: "export", book: book.id, chapter: scope, ...params })
+  async function make() {
+    if (locked || !chosen.length) return
+    const params = { check_speech: audit && needsAudio && checking, formats: chosen, scope }
+    sessionStorage.setItem(storageKey, JSON.stringify({ ...params, check_speech: checking }))
+    start(true)
+    try {
+      await run({ kind: "export", book: book.id, chapter: scope, ...params })
+    } finally {
+      start(false)
+    }
   }
   const list = book.chapters.filter((c) => !scope || c.id === scope),
     t = stats(list),
     needsAudio = chosen.some((f) => !["csv", "json"].includes(f)),
-    missing = t.total - t.ready
+    missing = t.total - t.ready,
+    runtime = estimatedDuration(t)
   const toggle = (id: string) =>
     choose(chosen.includes(id) ? chosen.filter((k) => k !== id) : [...chosen, id])
   return (
@@ -44,7 +164,13 @@ export function Finish() {
       <header>
         <div>
           <h1>Make audiobook</h1>
-          <p>Folio records missing lines, balances the volume and saves a new folder.</p>
+          <p>
+            {!chosen.length
+              ? "Choose at least one file format."
+              : needsAudio
+                ? "Folio records missing lines, balances the volume and saves a new folder."
+                : "Save the script in a new folder without recording audio."}
+          </p>
         </div>
       </header>
       <div className="export-grid">
@@ -57,11 +183,21 @@ export function Finish() {
                 <p>{book.author}</p>
                 {book.solo && <small>One voice · Narrator reads every part</small>}
               </div>
-              <button className="icon ghost" aria-label="Book details" onClick={() => show(true)}>
+              <button
+                className="icon ghost"
+                disabled={locked}
+                aria-label="Book details"
+                onClick={() => show(true)}
+              >
                 <Settings2 />
               </button>
             </div>
-            <select aria-label="Export selection" value={scope} onChange={(e) => set(e.target.value)}>
+            <select
+              aria-label="Export selection"
+              disabled={locked}
+              value={scope}
+              onChange={(e) => set(e.target.value)}
+            >
               <option value="">Entire book · {book.chapters.length} chapters</option>
               {book.chapters.map((c) => (
                 <option value={c.id} key={c.id}>
@@ -69,16 +205,43 @@ export function Finish() {
                 </option>
               ))}
             </select>
-            <div className="between">
-              <small>
-                {n(t.ready)} / {n(t.total)} lines recorded
-              </small>
-              <small className="row">
-                <Clock3 />
-                {missing ? "~" + duration(t.chars / 14) : duration(t.seconds)}
-              </small>
+            <div className="export-summary" role="group" aria-label="Export preflight">
+              <div className="between wrap">
+                <strong>
+                  {n(t.total)} {t.total === 1 ? "line" : "lines"} · {chosen.length}{" "}
+                  {chosen.length === 1 ? "format" : "formats"}
+                </strong>
+                {needsAudio && (
+                  <small className="row">
+                    <Clock3 /> Runtime {missing ? "~" : ""}
+                    {duration(runtime)}
+                  </small>
+                )}
+              </div>
+              {needsAudio ? (
+                <>
+                  <Progress value={t.total ? t.ready / t.total : 0} />
+                  <small>
+                    {n(t.ready)} / {n(t.total)} {t.total === 1 ? "line" : "lines"} recorded ·{" "}
+                    {missing ? n(missing) + " left to record" : "Audio ready"}
+                  </small>
+                </>
+              ) : (
+                <small>
+                  {chosen.length
+                    ? "Script only · No recording or speech charges"
+                    : "Select a format to export"}
+                </small>
+              )}
+              {needsAudio && !locked && (
+                <RecordingChecks
+                  key={JSON.stringify([book.id, revision, scope, chosen])}
+                  chapter={scope}
+                  formats={chosen}
+                  missing={missing}
+                />
+              )}
             </div>
-            <Progress value={t.ready / t.total} />
             {t.flagged > 0 ? (
               <button className="warning banner" onClick={review}>
                 <Flag />
@@ -94,7 +257,12 @@ export function Finish() {
             {audit && needsAudio && (
               <div>
                 <label className="check">
-                  <input type="checkbox" checked={checking} onChange={(e) => check(e.target.checked)} />
+                  <input
+                    type="checkbox"
+                    disabled={locked}
+                    checked={checking}
+                    onChange={(e) => check(e.target.checked)}
+                  />
                   Check speech before export
                 </label>
                 {checking && (
@@ -104,12 +272,8 @@ export function Finish() {
                 )}
               </div>
             )}
-            <small>
-              {needsAudio && missing
-                ? "Keeps existing takes. Stop at any time and resume by making the audiobook again."
-                : "Your existing takes won’t be replaced."}
-            </small>
-            <button className="primary full" disabled={busy || !chosen.length} onClick={make}>
+            {needsAudio && missing > 0 && <small>Stop and resume without losing takes.</small>}
+            <button className="primary full" disabled={locked || !chosen.length || !t.total} onClick={make}>
               <FileAudio />
               {needsAudio && missing ? "Record & export" : "Export files"}
             </button>
@@ -118,7 +282,7 @@ export function Finish() {
               {setup.desktop && (
                 <button
                   className="link"
-                  disabled={busy}
+                  disabled={locked}
                   onClick={() => api("destination", {}).then(refresh).catch(error)}
                 >
                   Change
@@ -126,7 +290,7 @@ export function Finish() {
               )}
             </div>
             {audit && !checking && t.ready > 0 && (
-              <button disabled={busy} onClick={() => run({ kind: "audit", book: book.id, chapter: scope })}>
+              <button disabled={locked} onClick={() => run({ kind: "audit", book: book.id, chapter: scope })}>
                 <CheckCircle2 />
                 Check recorded speech
               </button>
@@ -138,7 +302,12 @@ export function Finish() {
           <div className="formats">
             {formats.map(([id, title, hint]) => (
               <label className={"format " + (chosen.includes(id) ? "on" : "")} key={id}>
-                <input type="checkbox" checked={chosen.includes(id)} onChange={() => toggle(id)} />
+                <input
+                  type="checkbox"
+                  disabled={locked}
+                  checked={chosen.includes(id)}
+                  onChange={() => toggle(id)}
+                />
                 <span>
                   <strong>{title}</strong>
                   <small>{hint}</small>

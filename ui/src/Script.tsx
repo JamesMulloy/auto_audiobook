@@ -42,7 +42,9 @@ import {
 } from "./core"
 import { BookSettings } from "./Library"
 import { WordForm } from "./Voices"
+import "./script-tools.css"
 const size = 60
+const pageStart = (position: number) => Math.floor(position / size) * size
 export function Script() {
   const book = useBook(),
     { navigate, revision, busy, playing, following, run, play, error, stop } = useApp()
@@ -54,37 +56,73 @@ export function Script() {
     [query, setQuery] = useState(""),
     [flagged, flags] = useState(() => !!sessionStorage.getItem("review." + book.id)),
     [offset, skip] = useState(0)
-  const [line, edit] = useState<Line | null>(null),
+  const [editor, edit] = useState<{ line: Line; path: string; row: number } | null>(null),
     [modal, set] = useState(""),
     [actor, filter] = useState("")
+  const line = editor?.line
   const chapter = book.chapters[index],
     close = () => set("")
   const all = stats(book.chapters),
     wide = !!(flagged || query || actor)
   useEffect(() => {
+    if (search.trim() === query) return
     const timer = setTimeout(() => {
       setQuery(search.trim())
       skip(0)
     }, 220)
     return () => clearTimeout(timer)
-  }, [search])
+  }, [search, query])
   useEffect(() => {
     sessionStorage.setItem(key, String(index))
     sessionStorage.removeItem("review." + book.id)
   }, [index, book.id])
-  const path =
+  const linesPath = (offset: number, limit = size) =>
     "books/" +
     book.id +
     "/lines" +
-    qs({ chapter: wide ? "" : chapter.id, q: query, flagged, actor, offset, limit: size })
-  const lines = useLoad(() => api<Lines>(path), [path, revision])
-  const table = useRef<HTMLDivElement>(null)
+    qs({ chapter: wide ? "" : chapter.id, q: query, flagged, actor, offset, limit })
+  const path = linesPath(offset)
+  const page = useLoad(async () => ({ path, revision, lines: await api<Lines>(path) }), [path, revision])
+  const lines =
+    page?.path === path && page.revision === revision && search.trim() === query ? page.lines : undefined
+  const table = useRef<HTMLDivElement>(null),
+    searchBox = useRef<HTMLInputElement>(null),
+    pendingFocus = useRef<{ path: string; row: number; id?: string } | null>(null)
+  const row = lines?.items.findIndex((item) => item.id === line?.id) ?? -1
+  const position = offset + row
   useEffect(() => {
     if (table.current) table.current.scrollTop = 0
+    if (pendingFocus.current?.path !== path) pendingFocus.current = null
   }, [path])
   useEffect(() => {
-    if (lines && !lines.items.length && offset && lines.total <= offset) skip(Math.max(0, offset - size))
-  }, [lines, offset])
+    // A refresh removes the focused button. Only a new focus event should cancel restoration.
+    function clearFocus() {
+      pendingFocus.current = null
+    }
+    // Capture runs before the line button's onFocus records its new target.
+    document.addEventListener("focusin", clearFocus, true)
+    return () => document.removeEventListener("focusin", clearFocus, true)
+  }, [])
+  useEffect(() => {
+    if (!lines || line) return
+    if (offset && offset >= lines.total) {
+      const last = pageStart(Math.max(0, lines.total - 1))
+      if (pendingFocus.current?.path === path) pendingFocus.current = { path: linesPath(last), row: size - 1 }
+      skip(last)
+      return
+    }
+    const target = pendingFocus.current
+    if (target?.path !== path) return
+    if (
+      !lines.items.length ||
+      (document.activeElement !== document.body && !table.current?.contains(document.activeElement))
+    ) {
+      pendingFocus.current = null
+      return
+    }
+    const match = lines.items.findIndex((item) => item.id === target.id)
+    focusRow(match >= 0 ? match : Math.min(target.row, lines.items.length - 1))
+  }, [lines, line, offset, path])
   useEffect(() => {
     if (playing)
       table.current
@@ -92,10 +130,81 @@ export function Script() {
         ?.scrollIntoView({ block: "nearest", behavior: "smooth" })
   }, [playing, lines])
   useEffect(() => {
-    if (!wide && following?.chapter === chapter.id && following.idx) {
-      skip(Math.floor((following.idx - 1) / size) * size)
+    if (!wide && !line && following?.chapter === chapter.id && following.idx) {
+      skip(pageStart(following.idx - 1))
     }
   }, [following, chapter.id, wide])
+  function focusRow(index: number) {
+    const button = table.current?.querySelectorAll<HTMLButtonElement>(".line-button")[index]
+    button?.focus({ preventScroll: true })
+    button?.scrollIntoView({ block: "nearest" })
+  }
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.shiftKey ||
+        line ||
+        modal ||
+        document.querySelector("dialog[open], [role=dialog], [role=menu], [role=listbox]") ||
+        !(e.target instanceof HTMLElement) ||
+        e.target.isContentEditable ||
+        e.target.closest("input, textarea, select, [role=textbox], [role=combobox], [aria-expanded=true]")
+      )
+        return
+      if (e.key === "/") {
+        e.preventDefault()
+        searchBox.current?.select()
+        return
+      }
+      if (!lines?.items.length) return
+      const current = Number(e.target.closest<HTMLElement>("[data-script-row]")?.dataset.scriptRow ?? -1)
+      const selected = lines.items[current]
+      if (e.key === "p" && selected?.audio && selected.kind !== "silence" && !busy && !e.repeat) {
+        e.preventDefault()
+        play([selected])
+        return
+      }
+      const forward = e.key === "j" || (selected && e.key === "ArrowDown")
+      const backward = e.key === "k" || (selected && e.key === "ArrowUp")
+      if (!forward && !backward) return
+      e.preventDefault()
+      const next = current < 0 ? (forward ? 0 : lines.items.length - 1) : current + (forward ? 1 : -1)
+      if (next >= 0 && next < lines.items.length) focusRow(next)
+      else if (offset + next >= 0 && offset + next < lines.total) {
+        const start = pageStart(offset + next)
+        pendingFocus.current = { path: linesPath(start), row: offset + next - start }
+        skip(start)
+      }
+    }
+    document.addEventListener("keydown", shortcut)
+    return () => document.removeEventListener("keydown", shortcut)
+  })
+  function closeLine() {
+    if (editor)
+      pendingFocus.current = { path: editor.path, id: editor.line.id, row: row >= 0 ? row : editor.row }
+    edit(null)
+  }
+  async function move(direction: -1 | 1 | "saved") {
+    const saved = direction === "saved"
+    let target = saved ? position : position + direction
+    let next = lines?.items[target - offset]
+    if (saved || !next) {
+      // Approval, recasting or editing a search match can remove it from the results.
+      const { items } = await api<Lines>(linesPath(target, saved ? 2 : 1))
+      const index = saved && items[0]?.id === line?.id ? 1 : 0
+      target += index
+      next = items[index]
+    }
+    if (!next) return closeLine()
+    const start = pageStart(target)
+    skip(start)
+    edit({ line: next, path: linesPath(start), row: target - start })
+  }
   function reset() {
     flags(false)
     skip(0)
@@ -238,6 +347,7 @@ export function Script() {
           <label className="search">
             <Search />
             <input
+              ref={searchBox}
               placeholder="Search book"
               aria-label="Search book"
               type="search"
@@ -282,17 +392,25 @@ export function Script() {
               <button onClick={reset}>Show chapter</button>
             </Empty>
           ) : (
-            lines.items.map((l) => (
+            lines.items.map((l, i) => (
               <div
                 className={"line " + (l.id === playing ? "playing " : "") + (l.audio ? "ready" : "")}
                 key={l.id}
+                data-script-row={i}
                 data-playing={l.id === playing}
               >
                 <span className="number">
                   {wide ? l.number + "·" : ""}
                   {l.idx}
                 </span>
-                <button className="line-button" title="Edit line" onClick={() => edit(l)}>
+                <button
+                  className="line-button"
+                  title="Edit line"
+                  onFocus={() => {
+                    pendingFocus.current = { path, id: l.id, row: i }
+                  }}
+                  onClick={() => edit({ line: l, path, row: i })}
+                >
                   <span className="speaker">
                     <Avatar name={l.speaker} />
                     <strong>{l.speaker}</strong>
@@ -320,7 +438,20 @@ export function Script() {
           )}
         </div>
         <div className="sheet-footer">
-          <small>Select a line to edit its speaker, text or delivery.</small>
+          <small className="script-keys">
+            <span>
+              <kbd>J</kbd> <kbd>K</kbd> Next / previous
+            </span>
+            <span>
+              <kbd>Enter</kbd> Edit
+            </span>
+            <span>
+              <kbd>P</kbd> Play take
+            </span>
+            <span>
+              <kbd>/</kbd> Search
+            </span>
+          </small>
           {lines && lines.total > size && (
             <div className="row">
               <button
@@ -346,7 +477,17 @@ export function Script() {
           )}
         </div>
       </div>
-      {line && <EditLine line={line} close={() => edit(null)} />}
+      {line && (
+        <EditLine
+          key={line.id}
+          line={line}
+          close={closeLine}
+          move={move}
+          position={position}
+          total={row < 0 || !lines ? 0 : lines.total}
+          flagged={flagged}
+        />
+      )}
       {modal === "details" && <BookSettings close={close} />}
       {modal === "analysis" && <Analysis close={close} chapter={chapter} />}
       {modal === "source" && <Source close={close} chapter={chapter} />}
@@ -451,22 +592,72 @@ function Analysis({ close, chapter }: { close: () => void; chapter: Chapter }) {
     </Modal>
   )
 }
-function EditLine({ line: l, close }: { line: Line; close: () => void }) {
-  const { busy, refresh, run, error, play } = useApp(),
+function EditLine({
+  line: l,
+  close,
+  position,
+  total,
+  move,
+  flagged,
+}: {
+  line: Line
+  close: () => void
+  position: number
+  total: number
+  move: (direction: -1 | 1 | "saved") => Promise<void>
+  flagged: boolean
+}) {
+  const { busy: running, refresh, run, error, play } = useApp(),
     book = useBook()
   const [draft, set] = useState(l),
     [word, showWord] = useState(false),
+    [discard, confirmDiscard] = useState(false),
+    [pending, wait] = useState(false),
     [newActor, add] = useState(false)
-  const context = useLoad(() => api<Line[]>("lines/" + l.id + "/context"), [l.id])
+  const context = useLoad(
+    () => api<Pick<Line, "idx" | "speaker" | "text">[]>("lines/" + l.id + "/context"),
+    [l.id],
+  )
+  const nearby = [
+    ...new Set(
+      context?.filter((row) => row.idx !== l.idx && row.speaker !== draft.speaker).map((row) => row.speaker),
+    ),
+  ]
   const txt = useRef<HTMLTextAreaElement>(null)
   const change = (k: string, v: string | number) => set({ ...draft, [k]: v })
-  const modified = JSON.stringify(draft) !== JSON.stringify(l),
-    locked = !!l.locked
-  async function save(hear = false) {
+  const changes = Object.fromEntries(
+    Object.entries(draft).filter(([key, value]) => value !== l[key as keyof Line]),
+  )
+  const modified = Object.keys(changes).length > 0,
+    locked = !!l.locked,
+    busy = running || pending,
+    invalid =
+      !draft.speaker.trim() || (!draft.text.trim() && (draft.kind !== "silence" || draft.text !== l.text)),
+    clearsTake =
+      l.audio && ["speaker", "text", "kind", "emotion", "delivery", "speed"].some((key) => key in changes),
+    last = position + 1 >= total
+  async function perform(action: () => Promise<void>) {
+    wait(true)
+    try {
+      await action()
+    } catch (e) {
+      error(e)
+    } finally {
+      wait(false)
+    }
+  }
+  function requestClose() {
+    if (pending) return
+    if (modified) confirmDiscard(true)
+    else close()
+  }
+  async function save(mode: "close" | "hear" | "next") {
+    const hear = mode === "hear"
     if (modified || !hear) {
-      await api("lines/" + l.id, { ...draft, approve: true }, "PUT")
+      await api("lines/" + l.id, { ...changes, approve: true }, "PUT")
       await refresh()
     }
+    if (mode === "next") return move("saved")
     close()
     if (hear) {
       if (locked || (!modified && l.audio)) play([l])
@@ -479,11 +670,10 @@ function EditLine({ line: l, close }: { line: Line; close: () => void }) {
     await refresh()
     close()
   }
-  function lock() {
-    api("lines/" + l.id, { locked: !locked }, "PUT")
-      .then(refresh)
-      .then(close)
-      .catch(error)
+  async function lock() {
+    await api("lines/" + l.id, { locked: !locked }, "PUT")
+    await refresh()
+    close()
   }
   if (word)
     return (
@@ -495,12 +685,46 @@ function EditLine({ line: l, close }: { line: Line; close: () => void }) {
         }}
       />
     )
-  return (
-    <Modal title={"Line " + l.idx} subtitle={l.title} close={close} wide>
+  const editor = (
+    <Modal title={"Line " + l.idx} subtitle={l.title} close={requestClose} wide>
+      {total > 1 && (
+        <div className="script-nav row wrap">
+          <button
+            className="small"
+            aria-label="Previous passage"
+            disabled={busy || modified || !position}
+            onClick={() => perform(() => move(-1))}
+          >
+            <ChevronLeft /> Previous
+          </button>
+          <small>
+            {n(position + 1)} of {n(total)}
+            {flagged ? " flagged" : ""}
+          </small>
+          <button
+            className="small"
+            aria-label="Next passage"
+            disabled={busy || modified || last}
+            onClick={() => perform(() => move(1))}
+          >
+            Next <ChevronRight />
+          </button>
+          {!last && (
+            <button
+              className="small script-advance"
+              disabled={busy || invalid}
+              onClick={() => perform(() => save("next"))}
+            >
+              <Check />
+              {!modified && (l.issue || l.review) ? "Approve & next" : "Save & next"}
+            </button>
+          )}
+        </div>
+      )}
       {(l.issue || l.review) && (
         <div className="banner warning">
           <Flag />
-          {l.issue || l.review}
+          {[...new Set([l.issue, l.review].filter(Boolean))].join(" · ")}
         </div>
       )}
       {context && context.length > 1 && (
@@ -509,7 +733,8 @@ function EditLine({ line: l, close }: { line: Line; close: () => void }) {
           <div className="well stack">
             {context.map((row) => (
               <p key={row.idx} className={row.idx === l.idx ? "here" : ""}>
-                <strong>{row.speaker}</strong> · {row.text}
+                <strong>{row.idx === l.idx ? draft.speaker : row.speaker}</strong> ·{" "}
+                {row.idx === l.idx ? draft.text : row.text}
               </p>
             ))}
           </div>
@@ -564,6 +789,25 @@ function EditLine({ line: l, close }: { line: Line; close: () => void }) {
             </select>
           </Field>
         </div>
+        {!locked && !!nearby.length && (
+          <div className="script-nearby row wrap">
+            <small>Nearby speakers</small>
+            {nearby.map((name) => (
+              <button
+                key={name}
+                className="small"
+                aria-label={"Assign to " + name}
+                title={"Assign to " + name}
+                onClick={() => {
+                  add(false)
+                  change("speaker", name)
+                }}
+              >
+                <span>{name}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <Field label="Script text">
           <textarea
             className="serif"
@@ -577,7 +821,11 @@ function EditLine({ line: l, close }: { line: Line; close: () => void }) {
           <button className="small ghost" onClick={() => showWord(true)} disabled={modified}>
             Pronunciation
           </button>
-          <button className="small ghost" disabled={modified} onClick={() => split().catch(error)}>
+          <button
+            className="small ghost"
+            disabled={modified || draft.kind === "silence"}
+            onClick={() => perform(split)}
+          >
             <Split />
             Split at cursor
           </button>
@@ -622,12 +870,18 @@ function EditLine({ line: l, close }: { line: Line; close: () => void }) {
       <small>
         {locked
           ? "This performance is protected from voice and script changes."
-          : "Emotion and delivery depend on your voice engine. Saving marks this line reviewed."}
+          : invalid
+            ? "Enter a speaker and script text. Choose Silence to skip a passage."
+            : clearsTake
+              ? "Saving marks this line reviewed and clears its current recording."
+              : modified
+                ? "Save this draft before moving to another passage. Saving marks it reviewed."
+                : "Emotion and delivery depend on your voice engine. Saving marks this line reviewed."}
       </small>
       <div className="actions wrap">
         {l.audio && (
           <>
-            <button className="ghost push" disabled={busy || modified} onClick={lock}>
+            <button className="ghost push" disabled={busy || modified} onClick={() => perform(lock)}>
               {locked ? (
                 <>
                   <LockKeyholeOpen />
@@ -655,21 +909,33 @@ function EditLine({ line: l, close }: { line: Line; close: () => void }) {
           </>
         )}
         <button
-          disabled={busy || !draft.speaker.trim() || draft.kind === "silence"}
-          onClick={() => save(true).catch(error)}
+          disabled={busy || invalid || draft.kind === "silence"}
+          onClick={() => perform(() => save("hear"))}
         >
           <Play />
           {modified ? "Save & play" : "Listen"}
         </button>
-        <button
-          className="primary"
-          disabled={busy || !draft.speaker.trim()}
-          onClick={() => save().catch(error)}
-        >
+        <button className="primary" disabled={busy || invalid} onClick={() => perform(() => save("close"))}>
           <Check />
           {modified ? "Save changes" : l.review || l.issue ? "Approve" : "Done"}
         </button>
       </div>
     </Modal>
+  )
+  return (
+    <>
+      {editor}
+      {discard && (
+        <Modal title="Discard changes?" close={() => confirmDiscard(false)}>
+          <p>Your edits to line {l.idx} haven’t been saved.</p>
+          <div className="actions">
+            <button onClick={close}>Discard changes</button>
+            <button className="primary" onClick={() => confirmDiscard(false)}>
+              Keep editing
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
   )
 }

@@ -3,10 +3,13 @@
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import webview
+import win32event
 
 
 def smoke():
@@ -45,6 +48,17 @@ def smoke():
                 time.sleep(0.1)
             else:
                 raise AssertionError("Could not render a sample line")
+            for page, selector in (("Notebook", ".notebook-empty"), ("Assistant", ".assistant-access")):
+                window.evaluate_js(
+                    "Array.from(document.querySelectorAll('aside button'))"
+                    f".find(b=>b.textContent.trim()==='{page}').click()"
+                )
+                for _ in range(100):
+                    if window.evaluate_js(f"document.querySelector('{selector}') !== null"):
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise AssertionError(f"Could not open {page}")
         except Exception as e:
             errors.append(e)
         finally:
@@ -61,16 +75,28 @@ def smoke():
         os.environ["AUTOBOOK_HOME"] = folder
         import folio
 
-        webview.create_window = create
+        # Keep the native single-instance behavior without activating the user's open window.
+        create_mutex = win32event.CreateMutex
+        name = "Local\\FolioSmokeTest" + uuid.uuid4().hex
+
+        def separate_test_window(attributes, initial_owner, requested):
+            if requested == "Local\\FolioAudioStudio":
+                requested = name
+            return create_mutex(attributes, initial_owner, requested)
+
         try:
-            folio.main()
+            with (
+                patch.object(webview, "create_window", create),
+                patch.object(win32event, "CreateMutex", separate_test_window),
+            ):
+                folio.main()
         finally:
             import logging
 
             logging.shutdown()
     if errors:
         raise errors[0]
-    print("WebView2 opened the library, imported the sample and rendered a line.")
+    print("WebView2 imported the sample, rendered a line and opened Notebook and Assistant.")
 
 
 if __name__ == "__main__":

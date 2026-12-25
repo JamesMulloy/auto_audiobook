@@ -1,0 +1,51 @@
+.script-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+}
+.script-keys span {
+  white-space: nowrap;
+}
+.script-keys kbd {
+  display: inline-block;
+  min-width: 19px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--ink);
+  text-align: center;
+  font-family: inherit;
+  font-weight: 600;
+  font-size: 11px;
+  line-height: 17px;
+}
+.script-sheet .line:has(.line-button:focus-visible) {
+  background: var(--pale);
+  box-shadow: inset 3px 0 var(--green);
+}
+.script-nav {
+  padding: 9px;
+  border-radius: 12px;
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+}
+.script-nav .script-advance {
+  margin-left: auto;
+  color: var(--green);
+  background: var(--pale);
+}
+.script-nearby.row {
+  gap: 6px;
+}
+.script-nearby button.small {
+  padding: 4px 10px;
+  min-height: 28px;
+  border-radius: 16px;
+  color: var(--green);
+}
+.script-nearby span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

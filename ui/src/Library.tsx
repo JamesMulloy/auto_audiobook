@@ -1,5 +1,6 @@
 import { useRef, useState } from "react"
 import {
+  Search,
   Plus,
   ArrowRight,
   FileUp,
@@ -30,6 +31,7 @@ import {
 } from "./core"
 import Coast from "./Coast"
 import { BlindAudition } from "./Audition"
+import "./library.css"
 
 const profiles: Record<string, string> = {
   fiction: "Fiction",
@@ -61,7 +63,7 @@ export function Cover({ book }: { book: Summary }) {
   )
 }
 export function Library() {
-  const { revision, open, upload, navigate, setup, busy, error, stop } = useApp()
+  const { revision, upload, navigate, setup, busy, stop } = useApp()
   const [audition, compare] = useState(false)
   const canCompare = setup.voices.filter((v) => v.available).length >= 2
   function auditionVoices() {
@@ -71,9 +73,15 @@ export function Library() {
   const [archived, setArchive] = useState(false),
     [add, setAdd] = useState(false),
     [file, setFile] = useState<File>(),
-    [drag, setDrag] = useState(false),
-    [query, setQuery] = useState("")
-  const shelf = useLoad(() => api<ShelfBook[]>("library" + qs({ archived })), [revision, archived])
+    [drag, setDrag] = useState(false)
+  const result = useLoad(
+    async () => ({
+      archived,
+      books: await api<ShelfBook[]>("library" + qs({ archived })),
+    }),
+    [revision, archived],
+  )
+  const shelf = result?.archived === archived ? result.books : undefined
   const pick = useRef<HTMLInputElement>(null)
   const show = (file?: File) => {
     setFile(file)
@@ -85,9 +93,6 @@ export function Library() {
     upload(form)
   }
   const local = localVoiceCount(setup.voices)
-  const shown = shelf?.filter((b) =>
-    (b.title + " " + b.author + " " + b.series).toLowerCase().includes(query.toLowerCase()),
-  )
   return (
     <div
       className={"libraryPage " + (drag ? "dragging" : "")}
@@ -127,13 +132,7 @@ export function Library() {
             </button>
           )}
           {(archived || !!shelf?.length) && (
-            <button
-              className="ghost"
-              onClick={() => {
-                setArchive(!archived)
-                setQuery("")
-              }}
-            >
+            <button className="ghost" onClick={() => setArchive(!archived)}>
               {archived ? <BookOpen /> : <Archive />}
               {archived ? "Library" : "Archive"}
             </button>
@@ -150,40 +149,7 @@ export function Library() {
         <Loading />
       ) : shelf.length || archived ? (
         <>
-          <div className="between view-header">
-            <span className="muted">
-              {n(shelf.length)} book{shelf.length === 1 ? "" : "s"}
-            </span>
-            {shelf.length > 3 && (
-              <input
-                className="compact"
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search books"
-              />
-            )}
-          </div>
-          <div className="shelf">
-            {shown?.map((b) => (
-              <button key={b.id} className="shelf-card panel" onClick={() => open(b.id).catch(error)}>
-                <Cover book={b} />
-                <div className="grow">
-                  <h3>{b.title}</h3>
-                  <p>{b.author || "Author not set"}</p>
-                  <small>
-                    {b.chapters} chapter{b.chapters !== 1 ? "s" : ""} ·{" "}
-                    {b.ready === b.total ? "Recorded" : Math.floor((b.ready / b.total) * 100) + "% recorded"}
-                  </small>
-                  <Progress value={b.ready / b.total} />
-                </div>
-                <ArrowRight />
-              </button>
-            ))}
-          </div>
-          {!shown?.length && (
-            <Empty>{archived ? "Archived books will appear here." : "No books match your search."}</Empty>
-          )}
+          {shelf.length ? <Shelf books={shelf} /> : <Empty>Archived books will appear here.</Empty>}
           {!archived && (
             <button className="addmore" disabled={busy} onClick={() => pick.current?.click()}>
               <FileUp />
@@ -254,6 +220,121 @@ export function Library() {
     </div>
   )
 }
+const alphabet = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
+const progress = (book: ShelfBook) => (book.total ? book.ready / book.total : 0)
+function recordingStatus(book: ShelfBook) {
+  if (!book.ready) return "Not started"
+  return book.ready === book.total ? "Recorded" : "In progress"
+}
+function recordingLabel(book: ShelfBook) {
+  const status = recordingStatus(book)
+  if (status !== "In progress") return status
+  return (Math.floor(progress(book) * 100) || "<1") + "% recorded"
+}
+function Shelf({ books }: { books: ShelfBook[] }) {
+  const { open, error } = useApp()
+  const search = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState("")
+  const [status, setStatus] = useState("")
+  const [sort, setSort] = useState("recent")
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const shown = books.filter((book) => {
+    if (status && status !== recordingStatus(book)) return false
+    if (!terms.length) return true
+    const text = [book.title, book.author, book.series].join(" ").toLowerCase()
+    return terms.every((term) => text.includes(term))
+  })
+  if (sort !== "recent") {
+    shown.sort((a, b) => {
+      if (sort === "progress") return progress(b) - progress(a)
+      if (sort === "author" || sort === "series") {
+        const left = a[sort],
+          right = b[sort]
+        const order = Number(!left) - Number(!right) || alphabet.compare(left, right)
+        if (order) return order
+      }
+      return alphabet.compare(a.title, b.title)
+    })
+  }
+  return (
+    <>
+      <div className="shelf-tools view-header">
+        <label className="search">
+          <Search aria-hidden="true" />
+          <input
+            ref={search}
+            type="search"
+            aria-label="Search books by title, author or series"
+            placeholder="Title, author or series"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+        <select
+          className="compact"
+          aria-label="Recording status"
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+        >
+          <option value="">All statuses</option>
+          <option>Not started</option>
+          <option>In progress</option>
+          <option>Recorded</option>
+        </select>
+        <select
+          className="compact"
+          aria-label="Sort books by"
+          value={sort}
+          onChange={(e) => setSort(e.target.value)}
+        >
+          <option value="recent">Recently updated</option>
+          <option value="title">Title A–Z</option>
+          <option value="author">Author A–Z</option>
+          <option value="series">Series A–Z</option>
+          <option value="progress">Most recorded</option>
+        </select>
+        <span className="muted" role="status">
+          {(terms.length > 0 || status) && n(shown.length) + " of "}
+          {n(books.length)} book{books.length === 1 ? "" : "s"}
+        </span>
+      </div>
+      <div className="shelf">
+        {shown.map((b) => (
+          <button key={b.id} className="shelf-card panel" onClick={() => open(b.id).catch(error)}>
+            <Cover book={b} />
+            <div className="grow">
+              <h3>{b.title}</h3>
+              <p title={[b.author, b.series].filter(Boolean).join(" · ")}>
+                {b.author || "Author not set"}
+                {b.series && <> · {b.series}</>}
+              </p>
+              <small>
+                {b.chapters} chapter{b.chapters !== 1 ? "s" : ""} · {recordingLabel(b)}
+              </small>
+              <Progress value={progress(b)} />
+            </div>
+            <ArrowRight />
+          </button>
+        ))}
+      </div>
+      {!shown.length && (
+        <Empty>
+          No books match these filters.
+          <button
+            onClick={() => {
+              setQuery("")
+              setStatus("")
+              search.current?.focus()
+            }}
+          >
+            Clear filters
+          </button>
+        </Empty>
+      )}
+    </>
+  )
+}
+
 function NewBook({ initial, close }: { initial?: File; close: () => void }) {
   const { upload, busy } = useApp()
   const [file, setFile] = useState(initial),

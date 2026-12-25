@@ -1,0 +1,84 @@
+.sharing-dot {
+  background: #ffb587;
+  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+}
+.assistant-sections {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 900px;
+}
+.assistant-start,
+.assistant-access {
+  padding: clamp(20px, 2.5vw, 32px);
+  display: grid;
+  gap: 16px;
+}
+.assistant-start {
+  background: linear-gradient(110deg, #f1f7ef, #fcfcf8);
+  border-color: #cdded3;
+}
+.assistant-target,
+.assistant-access h3 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.assistant-target {
+  color: var(--green);
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.assistant-start [aria-pressed="true"] {
+  background: #dbede2;
+  color: var(--green);
+  border-color: #92bfad;
+}
+.assistant-prompt {
+  padding: 4px 20px;
+  border-left: 3px solid #d59069;
+  font: 460 clamp(17px, 1.65vw, 21px)/1.5 var(--serif);
+  color: var(--ink);
+  user-select: all;
+}
+.assistant-access {
+  gap: 10px;
+}
+.assistant-access > strong {
+  color: var(--green);
+  font-size: 14px;
+}
+.assistant-access h3 svg {
+  color: var(--green);
+  width: 20px;
+  height: 20px;
+}
+.shared-book {
+  background: #fdf3e7;
+  padding: 15px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.assistant-sections > .panel {
+  margin: 0;
+}
+.content.assistant {
+  max-width: 1030px;
+}
+.assistant-config {
+  display: grid;
+  gap: 8px 18px;
+  grid-template-columns: auto minmax(0, 1fr);
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 14px;
+}
+.assistant-config code {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}

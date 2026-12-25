@@ -1,34 +1,10 @@
-import { test, expect } from "@playwright/test"
-import { execFileSync, spawn, type ChildProcess } from "node:child_process"
-import { once } from "node:events"
-import { createInterface } from "node:readline"
+import { expect, type APIRequestContext } from "@playwright/test"
+import { execFileSync } from "node:child_process"
 import { join } from "node:path"
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
-let server: ChildProcess, base: string, home: string
-test.beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "folio-e2e-"))
-  server = spawn("../.venv/Scripts/python.exe", ["../folio.py", "--test-server"], {
-    env: { ...process.env, AUTOBOOK_HOME: home },
-    stdio: ["ignore", "pipe", "inherit"],
-  })
-  const lines = createInterface({ input: server.stdout! })
-  base = (await once(lines, "line"))[0]
-})
-test.afterEach(async () => {
-  if (server && !server.killed) {
-    server.kill()
-    await once(server, "exit")
-  }
-  if (home) await rm(home, { recursive: true, force: true, maxRetries: 3 })
-})
+import { readFile, stat, writeFile } from "node:fs/promises"
+import { test, type Folio } from "./folio"
 
-test("chat imports require desktop approval and the open book follows casting and export", async ({
-  page,
-  request,
-}, info) => {
-  await page.goto(base)
-  await expect(page.getByRole("button", { name: "Try the sample" })).toBeVisible()
+function connect(request: APIRequestContext, { home, url }: Folio) {
   const [, key] = JSON.parse(
     execFileSync(
       ".venv/Scripts/python.exe",
@@ -36,15 +12,112 @@ test("chat imports require desktop approval and the open book follows casting an
       { cwd: "..", env: { ...process.env, AUTOBOOK_HOME: home }, encoding: "utf8" },
     ),
   )
-  async function chat(command: string, data = {}) {
-    const response = await request.post(new URL("/api/assistant/" + command, base).href, {
-      headers: { "x-assistant-key": key },
+  return async function chat(command: string, data = {}) {
+    const response = await request.post(new URL("/api/assistant/" + command, url).href, {
+      headers: { "x-assistant-key": key, "x-folio-client": "1".repeat(32) },
       data,
     })
     await expect(response).toBeOK()
     return response.json()
   }
-  const file_path = join(home, "The Lantern.txt")
+}
+
+test("a shared book supports casting notes, reviewed corrections and immediate revocation", async ({
+  page,
+  folio,
+  request,
+  context,
+}, info) => {
+  await page.setViewportSize({ width: 900, height: 640 })
+  await folio.open(page)
+  const chat = connect(request, folio)
+  const button = (name: string) => page.getByRole("button", { name, exact: true })
+  const dialog = page.getByRole("dialog")
+  await button("Try the sample").click()
+  await expect(button("Notebook")).toBeVisible()
+  await expect(button("Assistant")).toBeInViewport({ ratio: 1 })
+  await button("Assistant").click()
+  await expect(page.getByText("No scripts or notebooks shared")).toBeVisible()
+  await page.getByText("Connect a chat app").click()
+  await context.grantPermissions(["clipboard-read", "clipboard-write"])
+  await button("Copy JSON").click()
+  const config = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()))
+  expect(config.mcpServers.folio.args[0]).toMatch(/folio_mcp\.py$/)
+  await button("Close dialog").click()
+  await button("Cast characters").click()
+  await button("Copy prompt").click()
+  const {
+    books: [{ id: book }],
+  } = await chat("list_books")
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(book)
+  const access = await chat("request_book_access", { book })
+  await expect(dialog).toContainText("one hour")
+  await dialog.getByRole("button", { name: "Continue" }).click()
+  await expect(dialog).toBeHidden()
+  expect((await chat("job_status", { job_id: access.job_id })).state).toBe("done")
+  await expect(button("Stop sharing")).toBeVisible()
+  await page.setViewportSize({ width: 1320, height: 840 })
+  await page.locator("main").evaluate((container) => container.scrollTo(0, 0))
+  await button("Dismiss").click()
+  await expect(button("Copy prompt")).toBeVisible()
+  await page.screenshot({ path: info.outputPath("assistant.png") })
+  await button("Notebook").click()
+  const brief = await chat("casting_brief", { book })
+  const tomas = brief.roles.find((r: { name: string }) => r.name === "Tomas")
+  await chat("save_note", {
+    book,
+    actor: tomas.actor_id,
+    title: "The signal",
+    body: "Count the flashes slowly.",
+  })
+  await expect(page.getByText("Count the flashes slowly.")).toBeVisible()
+  await button("Add note").click()
+  await dialog.getByLabel("Title").fill("Pacing")
+  await dialog.getByLabel("Note", { exact: true }).fill("Pause between scenes.")
+  await dialog.getByRole("button", { name: "Save note" }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByText("Pause between scenes.")).toBeVisible()
+  expect((await chat("list_notes", { book })).total).toBe(2)
+  await button("Dismiss").click()
+  await page.screenshot({ path: info.outputPath("notebook.png") })
+  const [line] = (await chat("read_passage", { book, speaker: "Tomas", limit: 1 })).lines
+  const edit = await chat("assign_speakers", {
+    book,
+    changes: [{ line: line.id, expected_speaker: "Tomas", speaker: "Nell" }],
+  })
+  await expect(dialog).toContainText("Tomas → Nell")
+  await expect(dialog).toContainText(line.text)
+  await dialog.getByRole("button", { name: "Continue" }).click()
+  await expect(dialog).toBeHidden()
+  expect((await chat("job_status", { job_id: edit.job_id })).done).toBe(1)
+  const first = (await chat("read_passage", { book, limit: 1 })).lines[0]
+  await chat("preview_scene", { book, first_line: first.id, count: 4 })
+  await expect(button("Play scene")).toBeVisible({ timeout: 20000 })
+  await button("Play scene").click()
+  await expect(page.locator(".player")).toContainText("Scene preview")
+  await page.getByLabel("Player speed").selectOption("1.25")
+  await expect(page.getByLabel("Player speed")).toHaveValue("1.25")
+  await button("Dismiss scene").click()
+  await expect(page.locator(".player")).toHaveCount(0)
+  await page.locator("aside").getByText("Assistant", { exact: true }).click()
+  await button("Stop sharing").click()
+  await expect(page.getByText("No scripts or notebooks shared")).toBeVisible()
+  expect((await chat("describe_book", { book })).text_access).toBe(false)
+  await button("Notebook").click()
+  await button("Delete Pacing").click()
+  await dialog.getByRole("button", { name: "Delete note" }).click()
+  await expect(page.getByText("Pause between scenes.")).toHaveCount(0)
+})
+
+test("chat imports require desktop approval and the open book follows casting and export", async ({
+  page,
+  folio,
+  request,
+}, info) => {
+  await folio.open(page)
+  await expect(page.getByRole("button", { name: "Try the sample" })).toBeVisible()
+  const chat = connect(request, folio)
+  const file_path = join(folio.home, "The Lantern.txt")
   const text = "The lantern glowed in the window.\n\n“Come inside,” said Mira."
   await writeFile(file_path, text)
   const dialog = page.getByRole("dialog", { name: "Allow this assistant request?" })
@@ -85,7 +158,7 @@ test("chat imports require desktop approval and the open book follows casting an
   expect((await stat(output.files[0])).size).toBeGreaterThan(1000)
 })
 
-test("a local audiobook from the sample", async ({ page }, info) => {
+test("a local audiobook from the sample", async ({ page, folio }, info) => {
   const errors: string[] = []
   page.on("pageerror", (e) => {
     errors.push(String(e))
@@ -99,7 +172,7 @@ test("a local audiobook from the sample", async ({ page }, info) => {
     await page.evaluate(() => document.fonts.ready)
     await page.screenshot({ path: info.outputPath(name + ".png") })
   }
-  await page.goto(base)
+  await folio.open(page)
   await expect(btn("Try the sample")).toBeVisible()
   await shot("library")
   await btn("Try the sample").click()
@@ -181,11 +254,12 @@ test("a local audiobook from the sample", async ({ page }, info) => {
   await page.setViewportSize({ width: 920, height: 670 })
   await shot("smaller")
   expect(errors).toEqual(["400 /api/connections"])
-  expect((await stat(join(home, "library.sqlite3"))).size).toBeGreaterThan(100)
+  expect((await stat(join(folio.home, "library.sqlite3"))).size).toBeGreaterThan(100)
 })
 
 test("OpenRouter speech lists prices, saves voices and estimates a preview before sending", async ({
   page,
+  folio,
 }, info) => {
   const free = "fish-audio/s3-pro:free"
   const paid = "vendor/new-model"
@@ -243,7 +317,7 @@ test("OpenRouter speech lists prices, saves voices and estimates a preview befor
     sends++
     return route.abort()
   })
-  await page.goto(base)
+  await folio.open(page)
   await btn("Connections").click()
   await btn("Add connection").click()
   await btn("OpenRouter").click()
@@ -300,6 +374,7 @@ test("OpenRouter speech lists prices, saves voices and estimates a preview befor
 
 test("blind audition keeps voices hidden, reuses recordings and lets the listener try a narrator", async ({
   page,
+  folio,
 }, info) => {
   const btn = (name: string) => page.getByRole("button", { name, exact: true })
   const passage = "The tide had turned. A single paper boat bobbed in the water below."
@@ -307,7 +382,7 @@ test("blind audition keeps voices hidden, reuses recordings and lets the listene
   page.on("request", (req) => {
     if (req.url().endsWith("/api/run")) requests.push(req.postDataJSON())
   })
-  await page.goto(base)
+  await folio.open(page)
   await btn("Try the sample").click()
   await expect(btn("Overview")).toBeVisible()
   await btn("Voice library").click()
@@ -345,7 +420,7 @@ test("blind audition keeps voices hidden, reuses recordings and lets the listene
   await dialog
     .locator("audio")
     .first()
-    .evaluate((a) => (a.currentTime = a.duration - 0.25))
+    .evaluate((a: HTMLAudioElement) => (a.currentTime = a.duration - 0.25))
   await expect(btn("Pause B")).toBeVisible()
   await btn("Stop playback").click()
   await expect(btn("Play B")).toBeVisible()
@@ -367,7 +442,10 @@ test("blind audition keeps voices hidden, reuses recordings and lets the listene
   expect(requests).toHaveLength(2)
 })
 
-test("blind audition defaults to Breeze and Fish and respects a declined provider", async ({ page }) => {
+test("blind audition defaults to Breeze and Fish and respects a declined provider", async ({
+  page,
+  folio,
+}) => {
   const btn = (name: string) => page.getByRole("button", { name, exact: true })
   let attempts = 0
   await page.route("**/api/run", (route) => {
@@ -386,7 +464,7 @@ test("blind audition defaults to Breeze and Fish and respects a declined provide
     setup.connections.push({ id: "sample", kind: "speech", name: "Example" })
     await route.fulfill({ response, json: setup })
   })
-  await page.goto(base)
+  await folio.open(page)
   await expect(page.getByText("3 local voices ready")).toBeVisible()
   await btn("Voice library").click()
   await page.getByLabel("Audition text").fill("That night, somewhere across the valley, a dog barked.")
@@ -404,12 +482,12 @@ test("blind audition defaults to Breeze and Fish and respects a declined provide
   expect(attempts).toBe(0)
 })
 
-test("book overview can make a book without visiting the editor", async ({ page }, info) => {
+test("book overview can make a book without visiting the editor", async ({ page, folio }, info) => {
   const btn = (name: string) => page.getByRole("button", { name, exact: true })
   const errors: string[] = []
   page.on("pageerror", (e) => errors.push(String(e)))
   await page.setViewportSize({ width: 900, height: 640 })
-  await page.goto(base)
+  await folio.open(page)
   await expect(page.getByRole("button", { name: /Compare voices/ })).toBeInViewport({ ratio: 1 })
   await expect(btn("Try the sample")).toBeInViewport({ ratio: 1 })
   await page.screenshot({ path: info.outputPath("start-small.png") })
@@ -448,9 +526,9 @@ test("book overview can make a book without visiting the editor", async ({ page 
   expect(errors).toEqual([])
 })
 
-test("comparison from the library sets a local narrator for a newly pasted book", async ({ page }) => {
+test("comparison from the library sets a local narrator for a newly pasted book", async ({ page, folio }) => {
   const btn = (name: string) => page.getByRole("button", { name, exact: true })
-  await page.goto(base)
+  await folio.open(page)
   await page.getByRole("button", { name: /Compare voices/ }).click()
   const dialog = page.getByRole("dialog")
   await dialog.getByLabel("Voice 1").selectOption("mesmer:hugh")

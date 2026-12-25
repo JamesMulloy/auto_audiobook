@@ -1,4 +1,4 @@
-﻿import { useState } from "react"
+﻿import { useRef, useState } from "react"
 import {
   ArrowRight,
   Check,
@@ -15,10 +15,12 @@ import {
 import {
   api,
   duration,
+  estimatedDuration,
   engine,
   Modal,
   n,
   OpenFolder,
+  Progress,
   qs,
   stats,
   suggestSpeechCheck,
@@ -27,9 +29,11 @@ import {
   useChapterPlayer,
   useLoad,
   type Lines,
+  type Stats,
 } from "./core"
 import { BookSettings, Cover } from "./Library"
 import { BlindAudition } from "./Audition"
+import "./overview-tools.css"
 
 const formats = [
   ["m4b", "Audiobook with chapters (.m4b)"],
@@ -46,6 +50,8 @@ export function Overview() {
   const [pending, setPending] = useState<Change>()
   const [saving, setSaving] = useState(false)
   const [format, setFormat] = useState("m4b")
+  const chapterSearch = useRef<HTMLInputElement>(null)
+  const [sampling, setSampling] = useState(false)
   const record = useChapterPlayer()
   const total = stats(book.chapters)
   const narrator = book.actors.find((a) => a.name === "Narrator")!
@@ -60,7 +66,7 @@ export function Overview() {
     [book.id, revision],
   )
   const sample = first?.items.find((l) => l.kind === "narration" && l.text.length > 22)?.text
-  const reading = busy && job?.name === "Record audio" && job.book === book.id
+  const reading = sampling && busy && job?.name === "Record audio" && job.book === book.id
   const exporting = busy && job?.name === "Export" && job.book === book.id
   const disabled = busy || saving
   const latest = book.exports[0]
@@ -108,12 +114,16 @@ export function Overview() {
           <h1>{book.title}</h1>
           {book.author && <p>{book.author}</p>}
           <div className="row bookFacts">
-            <span>
-              {n(book.chapters.length)} {hasChapters ? "chapters" : "chapter"}
-            </span>
+            {hasChapters ? (
+              <button className="link" onClick={() => chapterSearch.current?.focus()}>
+                {n(book.chapters.length)} chapters
+              </button>
+            ) : (
+              <span>{n(book.chapters.length)} chapter</span>
+            )}
             <span className="dot" />
             <Clock3 />
-            {finished ? duration(total.seconds) : "About " + duration(total.chars / 14)}
+            {finished ? duration(total.seconds) : "About " + duration(estimatedDuration(total))}
             <span className="dot" />
             <button className="link" onClick={() => show("details")}>
               Book details
@@ -180,7 +190,12 @@ export function Overview() {
             <button
               className="samplePlay"
               disabled={disabled || !selected}
-              onClick={() => record(chapter, 6).catch(error)}
+              onClick={() => {
+                setSampling(true)
+                record(chapter, 6)
+                  .catch(error)
+                  .finally(() => setSampling(false))
+              }}
             >
               {reading ? <LoaderCircle className="spin" /> : <Play fill="currentColor" />}
               {reading ? "Recording sample…" : "Play sample"}
@@ -251,6 +266,9 @@ export function Overview() {
           Check import notes <ChevronRight />
         </button>
       )}
+      {hasChapters && (
+        <ChapterList key={book.id} searchRef={chapterSearch} total={total} disabled={disabled || !selected} />
+      )}
       {dialog === "details" && <BookSettings close={() => show("")} />}
       {dialog === "audition" && (
         <BlindAudition
@@ -278,5 +296,131 @@ export function Overview() {
         </Modal>
       )}
     </div>
+  )
+}
+
+const pageSize = 12
+
+function ChapterList({
+  searchRef,
+  total,
+  disabled,
+}: {
+  searchRef: React.RefObject<HTMLInputElement | null>
+  total: Stats
+  disabled: boolean
+}) {
+  const { id, chapters } = useBook()
+  const { navigate, error } = useApp()
+  const record = useChapterPlayer()
+  const [query, setQuery] = useState("")
+  const [filter, setFilter] = useState("all")
+  const [limit, setLimit] = useState(pageSize)
+  const term = query.trim().toLowerCase()
+  const number = /^\d+$/.test(term) ? Number(term) : null
+  const matches = chapters
+    .map((chapter, index) => ({ chapter, index }))
+    .filter(({ chapter, index }) => {
+      if (filter === "missing" && chapter.ready === chapter.total) return false
+      if (filter === "ready" && chapter.ready !== chapter.total) return false
+      if (filter === "flagged" && !chapter.flagged) return false
+      if (number !== null) return index + 1 === number
+      return chapter.title.toLowerCase().includes(term)
+    })
+  const next = matches.find(({ chapter }) => chapter.ready < chapter.total)
+
+  function open(index: number) {
+    sessionStorage.setItem("chapter." + id, String(index))
+    navigate("Script")
+  }
+
+  return (
+    <section className="panel chapterList" aria-labelledby="chapters-heading">
+      <div className="between wrap">
+        <div>
+          <h2 id="chapters-heading">Chapters</h2>
+          <small>
+            {n(total.ready)} of {n(total.total)} lines recorded
+          </small>
+        </div>
+        {next && (
+          <button disabled={disabled} onClick={() => record(next.chapter).catch(error)}>
+            <Mic2 /> {next.chapter.ready ? "Resume" : "Record"} chapter {n(next.index + 1)}
+          </button>
+        )}
+      </div>
+      <Progress value={total.total ? total.ready / total.total : 0} />
+      <div className="row wrap chapterFilters">
+        <input
+          ref={searchRef}
+          type="search"
+          aria-label="Search chapters"
+          placeholder="Chapter title or number"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setLimit(pageSize)
+          }}
+        />
+        <select
+          aria-label="Filter chapters"
+          value={filter}
+          onChange={(event) => {
+            setFilter(event.target.value)
+            setLimit(pageSize)
+          }}
+        >
+          <option value="all">All chapters</option>
+          <option value="missing">Missing audio</option>
+          <option value="ready">Audio ready</option>
+          <option value="flagged">Flagged lines</option>
+        </select>
+      </div>
+      <small role="status">
+        {matches.length
+          ? `Showing ${n(Math.min(limit, matches.length))} of ${n(matches.length)}`
+          : "No matching chapters"}
+      </small>
+      {matches.slice(0, limit).map(({ chapter, index }) => (
+        <button className="chapterEntry" key={chapter.id} onClick={() => open(index)}>
+          <span className="sr">Open in Script, chapter</span>
+          <span>{index + 1}</span>
+          <span className="grow">{chapter.title}</span>
+          <small>
+            {!!chapter.flagged && (
+              <span className="chapterFlags">
+                <Flag /> {n(chapter.flagged)} flagged
+              </span>
+            )}
+            {chapter.ready === chapter.total ? (
+              <span className="success">
+                <Check /> Ready
+              </span>
+            ) : (
+              `${n(chapter.ready)} / ${n(chapter.total)} recorded`
+            )}
+          </small>
+          <ChevronRight />
+        </button>
+      ))}
+      {!matches.length && (
+        <button
+          className="link"
+          onClick={() => {
+            setQuery("")
+            setFilter("all")
+            setLimit(pageSize)
+            searchRef.current?.focus()
+          }}
+        >
+          Show all chapters
+        </button>
+      )}
+      {matches.length > limit && (
+        <button className="link" onClick={() => setLimit(limit + pageSize)}>
+          Show more chapters
+        </button>
+      )}
+    </section>
   )
 }
