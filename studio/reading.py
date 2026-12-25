@@ -38,16 +38,18 @@ def read_passage(
     limit: int = 30,
     context: int = 0,
     flagged: bool = False,
+    line: str = "",
 ) -> dict:
-    """Read current lines in book order. Filter by chapter ID, exact speaker name,
-    literal substring (both case insensitive) or review/recording flags.
+    """Read current lines in book order. Combine chapter ID, exact line ID,
+    speaker name, literal substring and review/recording flags. Speaker and
+    substring filters are case insensitive. Use line with context to inspect a finding.
     Offset and total count matches only. Follow next_offset until null.
     Up to 100 lines and 24,000 script characters per page. Context adds up to
     five neighbors on each side within the chapter as space permits. Only this
     page's selected matches have match=true.
     """
-    if not all(isinstance(value, str) for value in (book, chapter, speaker, query)):
-        raise ValueError("Book, chapter, speaker and query must be strings.")
+    if not all(isinstance(value, str) for value in (book, chapter, speaker, query, line)):
+        raise ValueError("Book, chapter, speaker, query and line must be strings.")
     if type(flagged) is not bool or any(type(n) is not int for n in (offset, limit, context)):
         raise ValueError("Use integer pagination values and a boolean flagged filter.")
     if offset < 0 or limit < 1 or context < 0:
@@ -59,6 +61,10 @@ def read_passage(
         db.one(con, "SELECT id FROM books WHERE id=?", book)
         where = _FROM
         args = [book]
+        if line:
+            where += " AND l.id=?"
+            args.append(line)
+            db.one(con, "SELECT l.id" + where, *args)
         if chapter:
             db.one(con, "SELECT id FROM chapters WHERE id=? AND book=?", chapter, book)
             where += " AND c.id=?"
@@ -92,10 +98,10 @@ def read_passage(
 
         end = offset + len(lines)
         if context:
-            for line in list(lines.values()):
+            for match in list(lines.values()):
                 if len(lines) >= MAX_LINES or not remaining:
                     break
-                for row in _neighbors(con, book, line, context):
+                for row in _neighbors(con, book, match, context):
                     if row["id"] in lines:
                         continue
                     size = len(row["text"] or "")
@@ -105,6 +111,6 @@ def read_passage(
                         if len(lines) >= MAX_LINES:
                             break
         ordered = sorted(lines.values(), key=_order)
-        for line in ordered:
-            del line["chapter_order"], line["line_order"]
+        for item in ordered:
+            del item["chapter_order"], item["line_order"]
         return dict(total=total, lines=ordered, next_offset=end if end < total else None)

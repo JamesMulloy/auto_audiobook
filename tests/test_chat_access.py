@@ -36,7 +36,13 @@ def grant(client, chat, book):
 
 def private(chat, book):
     assert not call(chat, "describe_book", book=book)["text_access"]
-    for command in ("read_passage", "casting_brief", "list_notes"):
+    for command in (
+        "read_passage",
+        "casting_brief",
+        "list_notes",
+        "suggest_scenes",
+        "find_pronunciations",
+    ):
         response = chat.post("/api/assistant/" + command, json=dict(book=book))
         assert response.status_code == 400 and "request_book_access" in response.text
 
@@ -55,6 +61,10 @@ def test_connection_and_book_scoped_approval_and_revoke(client, chat, backend):
     assert call(chat, "describe_book", book=book)["text_access"]
     assert call(chat, "read_passage", book=book, limit=1)["next_offset"] == 1
     assert call(chat, "casting_brief", book=book)["total"] >= 2
+    pick = call(chat, "suggest_scenes", book=book)["scenes"][0]
+    around = call(chat, "read_passage", book=book, line=pick["first_line"], context=2)
+    assert [row["id"] for row in around["lines"] if row["match"]] == [pick["first_line"]]
+    assert call(chat, "find_pronunciations", book=book)["total"] > 0
     private(chat, other)
 
     client_id = chat.headers["x-folio-client"]

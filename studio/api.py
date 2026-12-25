@@ -26,6 +26,7 @@ from .db import (
     ROOT,
     change,
     db,
+    dictionary,
     export_folder,
     init,
     installed_local_voice,
@@ -535,8 +536,89 @@ def voice(name: str = Form(...), transcript: str = Form(""), file: UploadFile = 
         return audio.add_voice(name.strip(), "Imported reference", transcript.strip(), path)
 
 
+@app.get("/api/books/{book}/terms")
+def terms(book: str, offset: int = Query(0, ge=0)):
+    from . import term_finder
+
+    return term_finder.find_terms(book, offset)
+
+
+@app.get("/api/books/{book}/highlights")
+def highlights(book: str):
+    from .highlights import suggest_scenes
+
+    return suggest_scenes(book)
+
+
+@app.get("/api/books/{book}/checkup")
+def checkup(book: str, chapter: str = ""):
+    from .checkup import check_book
+
+    return check_book(book, chapter)
+
+
+@app.get("/api/books/{book}/locate/{line}")
+def locate(book: str, line: str):
+    with db() as con:
+        return one(
+            con,
+            """SELECT l.chapter, (SELECT count(*) FROM lines b WHERE b.chapter=l.chapter
+               AND (b.idx,b.rowid)<(l.idx,l.rowid)) AS offset
+               FROM lines l JOIN chapters c ON c.id=l.chapter WHERE c.book=? AND l.id=?""",
+            book,
+            line,
+        )
+
+
+@app.get("/api/pins")
+def pins():
+    with db() as con:
+        return [
+            r["id"]
+            for r in con.execute(
+                """SELECT b.id FROM books b JOIN preferences p ON p.key='pin:'||b.id
+               WHERE p.value='1' ORDER BY b.id"""
+            )
+        ]
+
+
+class Pin(BaseModel):
+    book: str
+    pinned: bool
+
+
+@app.post("/api/pins")
+def pin(data: Pin):
+    with db() as con:
+        one(con, "SELECT id FROM books WHERE id=?", data.book)
+        set_preference(con, "pin:" + data.book, "1" if data.pinned else "")
+    return pins()
+
+
+@app.get("/api/books/{book}/transfer")
+def transfer_preview(book: str, source: str):
+    from . import cast_transfer
+
+    return cast_transfer.plan_transfer(book, source)
+
+
+class Transfer(BaseModel):
+    source: str
+    actors: list[str] = Field(min_length=1)
+    roles: list[dict] = Field(min_length=1)
+
+
+@app.post("/api/books/{book}/transfer")
+def transfer(book: str, data: Transfer):
+    from . import cast_transfer
+
+    return cast_transfer.apply_transfer(book, data.source, data.actors, preview=data.roles)
+
+
 class Action(BaseModel):
-    kind: Literal["analyze", "preview", "record", "retake", "export", "design", "test", "audit"]
+    kind: Literal[
+        "analyze", "preview", "scene", "record", "retake", "export", "design", "test", "audit"
+    ]
     book: str = ""
     chapter: str = ""
     line: str = ""
@@ -571,6 +653,27 @@ def usage(data: Action):
 
 def estimate_usage(data: Action, check=None):
     """Estimate work locally before asking to send text. The worker checks consent again."""
+    if data.kind == "preview":
+        from .pronunciation import Lexicon
+
+        if not data.voice.startswith("external:"):
+            return dict(ids=[], lines=0, chars=0, byProvider={})
+        if data.word:
+            entries = [dict(word=data.word, ipa=data.ipa, fallback=data.fallback)]
+        elif data.book:
+            with db() as con:
+                entries = dictionary(con, one(con, "SELECT id,series FROM books WHERE id=?", data.book))
+        else:
+            entries = []
+        text, _ = Lexicon(entries).apply(dict(text=data.text, speaker=data.actor, id=data.line), False)
+        pid = data.voice.split(":", 2)[1]
+        amount = dict(chars=len(text), bytes=len(text.encode()))
+        return dict(ids=[pid], lines=1, chars=len(text), byProvider={pid: amount})
+    if data.kind == "scene":
+        from . import scenes
+
+        lines = scenes.select_scene(data.book, data.line, data.limit)
+        return scene_usage(project(data.book), lines, check=check)
     with db() as con:
         if data.kind == "analyze":
             from .analysis import signature_for
@@ -594,9 +697,9 @@ def estimate_usage(data: Action, check=None):
         if data.kind == "export" and not set(data.formats) - {"csv", "json"}:
             return dict(ids=[], lines=0, chars=0, byProvider={})
         chapter = "" if data.line else data.chapter
+        words = dictionary(con, one(con, "SELECT id,series FROM books WHERE id=?", data.book))
         selected = con.execute(
-            """SELECT a.voice,l.audio,l.kind,l.locked,length(l.text) AS chars,
-            length(CAST(l.text AS BLOB)) AS bytes FROM lines l
+            """SELECT a.voice,l.audio,l.kind,l.locked,l.id,l.speaker,l.text FROM lines l
             JOIN chapters c ON c.id=l.chapter JOIN actors a ON a.book=c.book
             AND a.name=CASE WHEN ? THEN 'Narrator' ELSE l.speaker END
             WHERE c.book=? AND (?='' OR c.id=?) AND (?='' OR l.id=?) ORDER BY c.idx,l.idx LIMIT ?""",
@@ -610,10 +713,22 @@ def estimate_usage(data: Action, check=None):
                 data.limit or -1,
             ),
         )
-        return speech_usage(selected, retake=data.kind == "retake", check=check)
+        return speech_usage(selected, words, retake=data.kind == "retake", check=check)
 
 
-def speech_usage(selected, *, retake=False, check=None):
+def scene_usage(info, lines, check=None):
+    cast = {a["name"]: a["voice"] for a in info["actors"]}
+    return speech_usage(
+        (dict(line, voice=cast["Narrator" if info["solo"] else line["speaker"]]) for line in lines),
+        info["words"],
+        check=check,
+    )
+
+
+def speech_usage(selected, words, *, retake=False, check=None):
+    from .pronunciation import Lexicon
+
+    lexicon = Lexicon(words) if words else None
     by_provider = {}
     cached = {}
     pending = 0
@@ -629,8 +744,9 @@ def speech_usage(selected, *, retake=False, check=None):
                 continue
         pid = line["voice"].split(":", 2)[1]
         totals = by_provider.setdefault(pid, {"chars": 0, "bytes": 0})
-        totals["chars"] += line["chars"]
-        totals["bytes"] += line["bytes"]
+        text = lexicon.apply(dict(line), False)[0] if lexicon else line["text"]
+        totals["chars"] += len(text)
+        totals["bytes"] += len(text.encode())
         pending += 1
     return dict(
         ids=sorted(by_provider),
@@ -646,6 +762,7 @@ def run(data: Action):
         record="Record audio",
         retake="New take",
         preview="Voice preview",
+        scene="Scene preview",
         export="Export",
         analyze="Identify speakers",
         test="Test connection",

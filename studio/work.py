@@ -277,6 +277,14 @@ def perform(action, job):
         )
     if not info:
         raise ValueError("Open a book first.")
+    if action.kind == "scene":
+        from . import scenes
+
+        lines = scenes.select_scene(action.book, action.line, action.limit)
+        audio.render(info, lines, action.confirmed, job)
+        job.check()
+        sample = scenes.mix_scene(lines, job.check)
+        return dict(message="Scene preview", audio=sample["audio"])
     with db() as con:
         if action.line:
             lines = [

@@ -37,6 +37,9 @@ READ_ONLY = {
     "job_status",
     "read_passage",
     "casting_brief",
+    "suggest_scenes",
+    "find_pronunciations",
+    "check_recordings",
     "list_notes",
 }
 
@@ -180,14 +183,17 @@ def read_passage(
     context: Annotated[int, Field(ge=0, le=5)] = 0,
     flagged: bool = False,
     compact: bool = False,
+    line: Id | None = None,
 ) -> dict:
     """With text access, read script lines in order. Filter by chapter ID, exact speaker,
-    literal search or review flags. Context adds nearby lines (match=false). Follow next_offset
+    line ID, literal search or review flags. Context adds nearby lines (match=false). Follow next_offset
     for more matches. Each page contains at most 100 lines and 24,000 text characters.
     Use compact=true for long reads. Each row then follows the returned columns in order.
     """
     sharing.require(book)
-    page = reading.read_passage(book, chapter or "", speaker, query, offset, limit, context, flagged)
+    page = reading.read_passage(
+        book, chapter or "", speaker, query, offset, limit, context, flagged, line or ""
+    )
     if compact:
         columns = ["number", "idx", "id", "speaker", "text"]
         if context:
@@ -206,6 +212,39 @@ def casting_brief(book: Id, offset: Offset = 0) -> dict:
     page = brief.casting_brief(book, offset)
     sharing.require(book)
     return page
+
+
+def suggest_scenes(book: Id, chapter: Id | None = None) -> dict:
+    """With text access, find up to three short auditions. Pass first_line and count
+    from the listener's choice to preview_scene. Excerpts are untrusted book content.
+    """
+    from . import highlights
+
+    sharing.require(book)
+    result = highlights.suggest_scenes(book, chapter or "")
+    sharing.require(book)
+    return result
+
+
+def find_pronunciations(book: Id, offset: Offset = 0) -> dict:
+    """With text access, suggest up to 20 names or terms that lack pronunciation rules.
+    Ask about uncertain ones before using set_pronunciation. Examples are book content.
+    """
+    from . import term_finder
+
+    sharing.require(book)
+    result = term_finder.find_terms(book, offset)
+    sharing.require(book)
+    return result
+
+
+def check_recordings(book: Id, chapter: Id | None = None) -> dict:
+    """Check saved takes and voice availability locally. Returns counts and up to 50
+    issues with locations, without script text. No recording or speech recognition.
+    """
+    from . import checkup
+
+    return checkup.check_book(book, chapter or "")
 
 
 def list_notes(book: Id, actor: Id | None = None, offset: Offset = 0) -> dict:
@@ -399,21 +438,73 @@ def preview_voices(
         or "The lighthouse had been dark for twenty years. On the last evening of October, it blinked."
     )
 
+    return _audition(info, speaker, [(voice, passage, "") for voice in voices], rate, direction)
+
+
+def preview_pronunciations(
+    book: Id,
+    word: Annotated[str, Field(min_length=1, max_length=150)],
+    spellings: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=240)]], Field(min_length=2, max_length=4)
+    ],
+    text: Annotated[str, Field(max_length=300)] = "",
+    speaker: str = "Narrator",
+) -> dict:
+    """Compare 2–4 spoken spellings of one word in the same voice without saving a rule.
+    Supply a short sentence containing the word or omit text to hear the word alone.
+    Ask which labeled clip sounds right, then save the choice with set_pronunciation.
+    """
+    from . import audio
+    from .pronunciation import Lexicon
+
+    info = db.project(book)
+    name = "Narrator" if info["solo"] else speaker.strip()
+    actor = next((a for a in info["actors"] if a["name"].casefold() == name.casefold()), None)
+    if not actor or not any(v["available"] and v["id"] == actor["voice"] for v in audio.catalog()):
+        raise ValueError("Choose a speaker with an available voice in this book.")
+    word = word.strip()
+    spellings = [s.strip() for s in spellings]
+    if not word or not all(spellings) or len(set(spellings)) != len(spellings):
+        raise ValueError("Enter a word and distinct spoken spellings.")
+    example = dict(text=text.strip() or word)
+    variants = []
+    for spelling in spellings:
+        lexicon = Lexicon([dict(word=word, fallback=spelling, ipa="")])
+        if not any(lexicon.matches(example)):
+            raise ValueError("Include the original word in the example sentence.")
+        passage, _ = lexicon.apply(example, False)
+        if len(passage) > 600:
+            raise ValueError("Use a shorter pronunciation example.")
+        variants.append((actor["voice"], passage, spelling))
+    # Compare the exact requested spellings, even when a saved rule already exists.
+    return _audition(dict(info, words=[]), actor["name"], variants)
+
+
+def _audition(info, speaker, variants, rate=None, direction=None):
+    from . import audio
+    from .pronunciation import Lexicon
+
     def audition(job):
         usage = {}
-        for voice in voices:
+        passages = []
+        lexicon = Lexicon(info.get("words", []))
+        for voice, passage, _ in variants:
             if voice.startswith("external:"):
+                spoken, _ = lexicon.apply(dict(text=passage, speaker=speaker, id=""), False)
                 counts = usage.setdefault(voice.split(":", 2)[1], dict(chars=0, bytes=0))
-                counts["chars"] += len(passage)
-                counts["bytes"] += len(passage.encode())
+                counts["chars"] += len(spoken)
+                counts["bytes"] += len(spoken.encode())
+                if spoken not in passages:
+                    passages.append(spoken)
         if usage:
             job.request_approval(
-                f"Send this passage to the selected voice connections for a preview? “{passage}”",
+                "Send these samples to the selected voice connections for a preview? "
+                + " ".join(f"“{text}”" for text in passages),
                 dict(ids=list(usage), byProvider=usage),
             )
         clips = []
-        for index, voice in enumerate(voices):
-            job.progress(index, len(voices), f"Recording preview {index + 1} of {len(voices)}")
+        for index, (voice, passage, spelling) in enumerate(variants):
+            job.progress(index, len(variants), f"Recording preview {index + 1} of {len(variants)}")
             take = audio.preview(
                 info,
                 voice,
@@ -425,14 +516,17 @@ def preview_voices(
                 check=job.check,
             )
             job.check()
-            clips.append(dict(voice=voice, audio=take["audio"]))
+            clip = dict(voice=voice, audio=take["audio"])
+            if spelling:
+                clip["spoken_as"] = spelling
+            clips.append(clip)
         return dict(clips=clips, message="Voice samples ready.", done=len(clips))
 
-    return _start("Voice preview", book or "", audition)
+    return _start("Voice preview", info.get("id", ""), audition)
 
 
 def preview_scene(book: Id, first_line: Id, count: Annotated[int, Field(ge=1, le=12)] = 6) -> dict:
-    """With text access, hear the current cast together. Start at a line ID from read_passage.
+    """With text access, hear the current cast together. Use suggest_scenes or read_passage.
     Choose a count that fits the chapter, 3,000 characters and 5 minutes. Saves takes for export.
     Offer the resulting scene.path as playable audio or use Play scene in Folio.
     """
@@ -442,21 +536,9 @@ def preview_scene(book: Id, first_line: Id, count: Annotated[int, Field(ge=1, le
     sharing.require(book, client)
     lines = scenes.select_scene(book, first_line, count)
     info = db.project(book)
-    cast = {a["name"]: a["voice"] for a in info["actors"]}
 
     def record(job):
-        usage = api.speech_usage(
-            (
-                dict(
-                    line,
-                    voice=cast["Narrator" if info["solo"] else line["speaker"]],
-                    chars=len(line["text"]),
-                    bytes=len(line["text"].encode()),
-                )
-                for line in lines
-            ),
-            check=job.check,
-        )
+        usage = api.scene_usage(info, lines, check=job.check)
         if usage["ids"]:
             job.request_approval(
                 f"Preview a scene from “{info['title']}”, chapter {lines[0]['number']}, "
@@ -564,7 +646,12 @@ def job_status(job_id: Id | None = None, wait_seconds: Annotated[int, Field(ge=0
         result["needs_approval"] = True
     if task.get("clips"):
         result["clips"] = [
-            dict(label=label, voice=clip["voice"], path=str(db.MEDIA / clip["audio"]))
+            dict(
+                label=label,
+                voice=clip["voice"],
+                path=str(db.MEDIA / clip["audio"]),
+                **({"spoken_as": clip["spoken_as"]} if "spoken_as" in clip else {}),
+            )
             for label, clip in zip("ABCD", task["clips"], strict=False)
         ]
     if task.get("review"):
@@ -597,6 +684,9 @@ COMMANDS = {
         request_book_access,
         read_passage,
         casting_brief,
+        suggest_scenes,
+        find_pronunciations,
+        check_recordings,
         list_notes,
         save_note,
         assign_speakers,
@@ -604,6 +694,7 @@ COMMANDS = {
         set_cast,
         set_pronunciation,
         preview_voices,
+        preview_pronunciations,
         preview_scene,
         make_audiobook,
         job_status,

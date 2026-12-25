@@ -30,7 +30,9 @@ relevant. Preserve existing choices. Save the agreed cast.
 For text-based help, check describe_book.text_access. Once approved, use casting_brief
 or read_passage for small excerpts. Consult list_notes only when asked. Distinguish excerpts
 from a complete reading. Only save agreed notes. Offer corrections for ambiguous speakers.
-Offer preview_scene to hear the agreed cast together when the listener has shared the script.
+With text access, use find_pronunciations for unusual names and suggest_scenes to choose
+a passage for preview_scene. Compare spoken spellings with preview_pronunciations
+before saving a rule. Use check_recordings to catch blockers before export.
 Use describe_book(estimate=true) to explain connected speech usage and estimated costs first.
 The listener alone can approve access in Folio.
 
@@ -68,7 +70,8 @@ for name, command in assistant.COMMANDS.items():
         annotations=ToolAnnotations(
             readOnlyHint=name in assistant.READ_ONLY,
             destructiveHint=name in {"set_cast", "set_pronunciation", "stop_job", "assign_speakers"},
-            openWorldHint=name in {"preview_voices", "preview_scene", "make_audiobook"},
+            openWorldHint=name
+            in {"preview_voices", "preview_pronunciations", "preview_scene", "make_audiobook"},
         ),
     )
 

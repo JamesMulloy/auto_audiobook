@@ -31,7 +31,13 @@ async def finish(client, result):
 
 async def assert_private(client, book):
     assert (await call(client, "describe_book", book=book))["text_access"] is False
-    for tool in ("read_passage", "casting_brief", "list_notes"):
+    for tool in (
+        "read_passage",
+        "casting_brief",
+        "list_notes",
+        "find_pronunciations",
+        "suggest_scenes",
+    ):
         response = await client.call_tool(tool, {"book": book})
         assert response.is_error and "request_book_access" in response.content[0].text, tool
 
@@ -58,6 +64,8 @@ async def sample_passage(client, book, url):
     page = await call(client, "read_passage", book=book, limit=2)
     assert len(page["lines"]) == page["next_offset"] == 2
     assert any("Greyhaven" in line["text"] for line in page["lines"])
+    terms = await call(client, "find_pronunciations", book=book)
+    assert any(t["word"] == "Greyhaven" and "Greyhaven" in t["example"] for t in terms["terms"])
     compact = await call(client, "read_passage", book=book, limit=2, compact=True)
     assert compact["next_offset"] == page["next_offset"]
     for line, values in zip(page["lines"], compact["lines"], strict=True):
@@ -86,11 +94,18 @@ async def exercise(home, url):
     async with Client(server, mode="legacy") as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
         assert "parts" in tools["set_cast"].input_schema["properties"]
+        assert "line" in tools["read_passage"].input_schema["properties"]
         assert "create_audiobook" in [p.name for p in (await client.list_prompts()).prompts]
         assert not (await call(client, "list_books"))["books"]
         imported = await finish(client, await call(client, "import_book", sample=True))
         book = imported["book"]
-        assert (await call(client, "describe_book", book=book))["chapter_count"] == 2
+        info = await call(client, "describe_book", book=book)
+        assert info["chapter_count"] == 2
+        before = await call(client, "check_recordings", book=book)
+        assert before["unrecorded"] == before["total"] == info["total"] > 0
+        assert before["ready"] == before["damaged"] == 0
+        assert "Greyhaven" not in str(before) and "Three short flashes" not in str(before)
+        assert all("text" not in issue for issue in before["issues"])
         passage = await sample_passage(client, book, url)
         voices = ["mesmer:maeve", "mesmer:edwin"]
         available = await call(client, "list_voices", query="British")
@@ -115,23 +130,56 @@ async def exercise(home, url):
             ],
         )
         assert cast["cast"][0]["rate"] == 0.97
+        spellings = ["Gray hay ven", "Gree hav en"]
+        trial = await call(
+            client,
+            "preview_pronunciations",
+            book=book,
+            word="Greyhaven",
+            text="At last, we reached Greyhaven.",
+            spellings=spellings,
+        )
+        samples = (await finish(client, trial))["clips"]
+        assert [s["spoken_as"] for s in samples] == spellings
+        assert len({s["path"] for s in samples}) == 2
+        assert all(Path(s["path"]).stat().st_size > 1000 for s in samples)
+        assert any(
+            t["word"] == "Greyhaven"
+            for t in (await call(client, "find_pronunciations", book=book))["terms"]
+        )
         await call(client, "set_pronunciation", book=book, word="Greyhaven", spoken_as="Gray hay ven")
+        terms = await call(client, "find_pronunciations", book=book)
+        assert all(t["word"] != "Greyhaven" for t in terms["terms"])
         plan = await call(client, "describe_book", book=book, estimate=True)
         assert plan["connected_speech"]["lines"] == 0
-        page = await call(client, "read_passage", book=book, offset=2, limit=6)
-        assert {"Narrator", "Nell", "Tomas"} <= {line["speaker"] for line in page["lines"]}
-        first = page["lines"][0]["id"]
-        sample = await call(client, "preview_scene", book=book, first_line=first, count=6)
+        chapter = plan["chapters"][0]
+        check = await call(client, "check_recordings", book=book, chapter=chapter["id"])
+        assert not check["blocked"] and check["unrecorded"] == check["total"] == chapter["total"]
+        suggestions = await call(client, "suggest_scenes", book=book, chapter=chapter["id"])
+        pick = suggestions["scenes"][0]
+        assert pick["chapter"] == chapter["id"]
+        assert {"Narrator", "Nell", "Tomas"} <= set(pick["speakers"])
+        page = await call(client, "read_passage", book=book, chapter=chapter["id"])
+        start = [line["id"] for line in page["lines"]].index(pick["first_line"])
+        selected = page["lines"][start : start + pick["count"]]
+        assert len(selected) == pick["count"]
+        assert {line["speaker"] for line in selected} == set(pick["speakers"])
+        sample = await call(
+            client, "preview_scene", book=book, first_line=pick["first_line"], count=pick["count"]
+        )
         scene = (await finish(client, sample))["scene"]
         with wave.open(scene["path"]) as recording:
             assert recording.getnframes() / recording.getframerate() == scene["seconds"] > 1
-        assert (await call(client, "describe_book", book=book))["ready"] >= 6
+        assert (await call(client, "describe_book", book=book))["ready"] >= pick["count"]
         job = await call(client, "make_audiobook", book=book, formats=["m4b", "mp3", "html", "srt"])
 
     # The desktop owns the recording even after the initiating MCP process exits.
     async with Client(server) as client:
         await assert_private(client, book)
         result = await finish(client, await call(client, "job_status", job_id=job["job_id"]))
+        after = await call(client, "check_recordings", book=book)
+        assert after["ready"] == after["total"] == before["total"]
+        assert after["unrecorded"] == after["damaged"] == 0 and not after["blocked"]
         outputs = [Path(p) for p in result["output"]["files"]]
         assert {".m4b", ".mp3", ".html", ".srt"} <= {p.suffix for p in outputs}
         assert all(p.is_relative_to(home) and p.stat().st_size for p in outputs)
@@ -141,7 +189,8 @@ async def exercise(home, url):
         )
         assert (await call(client, "job_status", job_id=imported["job_id"]))["book"] == book
         print(
-            "Verified session-only access, notes, two auditions, a cast scene and both audiobook formats."
+            "Verified session-only access, notes, pronunciation suggestions, two auditions, "
+            "a suggested cast scene, recording checks and both audiobook formats."
         )
         return outputs
 
