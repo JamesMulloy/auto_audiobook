@@ -5,8 +5,8 @@ Folio works with a chat application that can run a [local MCP server](https://mo
 ## Connect once
 
 1. Run **setup.cmd** after installing or updating Folio. Close any older Folio window after its work has finished. Open Folio from the desktop shortcut.
-2. In T3 Code, ask your assistant to register a local MCP server named **folio** for this project using the command and argument below. If it is already registered, skip this step. In other clients, add a local **stdio** server in the client's MCP settings.
-3. Start a new chat if necessary. Ask “Use Folio to list my local narrators.” You should see names from the voice library.
+2. Choose **Assistant → Connect a chat app**. Copy the command and argument or the JSON configuration. In T3 Code, ask your assistant to register a local MCP server named **folio** for this project. In other clients, add a local **stdio** server in the client's MCP settings.
+3. If you already connected Folio, keep the existing configuration and restart the MCP connection after an update. Open a fresh chat if necessary. Ask “Use Folio to list my local narrators.” You should see names from the voice library.
 
 Use absolute paths under the folder containing **Folio.cmd**. To get the two paths, open PowerShell in that folder and run
 
@@ -43,9 +43,40 @@ For your own book, say “Let me pick my file in Folio” to open the Windows fi
 
 ![Folio shows the assistant’s A and B voice samples below the open book.](voice-samples.png)
 
+## Cast from the actual book
+
+Open a book and select **Assistant → Cast characters → Copy prompt**. Paste it into chat. Folio includes the selected book’s ID so another edition with the same title won’t get mixed in. You can also say this in your own words.
+
+> Read the first scene and tell me who speaks. Find one quiet line and one urgent line for the lead. Let me compare two local voices, play the scene with our choices, then save a note about the pace.
+
+1. Approve the request for that book in Folio. The assistant can now page through the editable script, search for a word, find a character’s dialogue or inspect flagged lines with nearby context.
+2. Ask for a **casting brief** to rank speaking roles and find representative audition lines. Folio excludes the narrator and reports unresolved dialogue separately. An excerpt can help choose a voice. It may miss a change in the character later in the story.
+3. Ask for a **scene preview** to hear the chosen voices in sequence with their pauses. A preview uses up to 12 consecutive lines in one chapter, 3,000 spoken characters and five minutes. Choose **Play scene** in Folio. Folio keeps recorded lines for the final export.
+4. If a speaker is wrong, ask the assistant to propose corrections. Review the old and new names and the text in Folio. You can decline the entire batch. Accepting marks the affected lines as manually reviewed and clears their old takes. Locked lines and earlier manual edits stay protected.
+5. Ask the assistant to add agreed production notes for the book or a character. Edit or delete them in **Notebook**. In a later chat, ask it to read those notes after access is approved.
+
+![Book access and the casting prompt for a selected book](assistant.png)
+
+## What enters the conversation
+
+At connection time Folio advertises instructions, tool names, descriptions and argument schemas. Tool discovery works with the desktop closed. The chat client decides which descriptions to show the model and how long to keep results. The optional `create_audiobook` prompt gives the assistant a longer workflow.
+
+| Request | Information returned to chat |
+| --- | --- |
+| Find or describe a book | IDs, titles, cast and voice settings, chapter progress, warnings and export paths. An optional estimate counts remaining connected speech and uses saved prices when available. |
+| Audition voices | Labels, voice IDs and local audio paths. Folio can choose a passage on this PC without returning its text. |
+| Read a passage after approval | By default, 20 matching script lines with speaker and editing details. A page holds up to 100 lines and 24,000 script characters, including any neighboring lines. The assistant can request more pages until it has read the entire book. |
+| Ask for a casting brief after approval | Up to six roles per page with counts, chapter ranges and up to two excerpts per role. |
+| Read the notebook after approval | Five notes per page, optionally filtered to one role. |
+| Record or export | Job IDs, progress, review or approval status and local paths for completed files. |
+
+For a long read, ask the assistant to use `read_passage(compact=true)` and follow `next_offset` until it is null. This sends column names once per page, followed by rows containing chapter number, line number, line ID, speaker and text. Ask which chapters it has actually read. A chat client can summarize or discard earlier pages as its context fills.
+
 ## What the assistant can access
 
 - Use a trusted client. Its model can see your chat, tool inputs and responses including book and chapter titles, character names, cast settings, progress, warnings and file paths. Pasting text shares that text with the chat service. Folio can choose a passage for a voice sample without returning the manuscript to chat.
+- **Script and notebook sharing** is optional. Approval covers one book for one running MCP server process for an hour. Other conversations reusing that connection can also read the book and add notes. Each new connection needs approval. An orange dot beside **Assistant** means there are active grants. **Stop sharing** revokes all grants for the selected book. Archiving the book or closing Folio also ends access. Your chat service may keep text it already received.
+- These controls apply to Folio’s tools. A chat app with separate permission to read local files may be able to open a book, recording, caption file or export directly.
 - The tools can create books, update casts and book pronunciations, and run local recordings. Changing a voice or pronunciation clears affected unlocked takes for re-recording. Earlier export folders stay intact.
 - For a path supplied in chat, Folio asks before reading the file. Selecting a file in the Windows picker lets Folio copy it directly. The original stays in place.
 - Local speech works offline. A connected speech service may receive text and charge for use. Folio shows a separate approval for each connected audition or recording, with estimates when available. The assistant cannot answer these dialogs, edit connections, retrieve API keys or run arbitrary commands through Folio.
@@ -54,10 +85,13 @@ For your own book, say “Let me pick my file in Folio” to open the Windows fi
 
 The first tool call tries to open Folio if needed. For a long book, open Folio yourself before starting so the window belongs to your desktop session. Some [Windows process managers](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) close programs started by the client when it exits. An independently opened Folio can keep recording across a chat restart.
 
-Ask for the latest task or the latest export for your title. The window remembers 32 previous tasks while open. Books, takes and export history persist after a restart. If a request times out, check progress before repeating an import or export. Pending approval expires after ten minutes.
+Ask for the latest task on the same connection or the latest export for your title. A new connection can follow a previous import or export with its job ID. Use the original connection or the desktop to stop a job. The window remembers 32 previous tasks while open. Books, notes, takes and export history persist after a restart. If a request times out, check progress before repeating an import or export. Pending approval expires after ten minutes.
 
 If no tools appear, verify both paths, enable the server for this project and open a fresh chat. If a tool cannot connect, finish any current desktop job, restart Folio and check that both applications run under the same Windows account.
 
 ## Integration details
 
-The [Python MCP SDK](https://py.sdk.modelcontextprotocol.io/run/) supplies stdio discovery, an optional `create_audiobook` prompt, validation and structured tool results. The assistant can call `list_books`, `import_book`, `describe_book`, `list_voices`, `preview_voices`, `set_cast`, `set_pronunciation`, `make_audiobook`, `job_status` and `stop_job`. The app uses a separate, per-launch assistant key protected by Windows DPAPI. Only the desktop holds the approval interface. All recording runs in the same job queue as work started in the window.
+The [Python MCP SDK](https://py.sdk.modelcontextprotocol.io/run/) supplies stdio discovery, validation and structured tool results. The app uses a separate, per-launch assistant key protected by Windows DPAPI. Only the desktop holds the approval interface. All recording runs in the same job queue as work started in the window.
+
+- **Library and recording** use `list_books`, `import_book`, `describe_book`, `list_voices`, `preview_voices`, `set_cast`, `set_pronunciation`, `make_audiobook`, `job_status` and `stop_job`. Use `describe_book(estimate=true)` before a connected export. A missing price means the cost is unknown.
+- **Book-specific assistance** begins with `request_book_access`. Once approved, use `read_passage`, `casting_brief`, `preview_scene`, `list_notes`, `save_note` and `assign_speakers`. Add a missing character with `create=true` and a voice in a `set_cast` part before proposing corrections. A batch of up to 50 corrections applies together after desktop review.

@@ -20,6 +20,14 @@ Connect Folio to [a local MCP client](docs/assistant.md) such as T3 Code or Clau
 
 Listen to the labeled samples in Folio, tell your assistant which to use, and ask for a full cast or a single narrator. Folio handles recording, shows progress and saves the files on this PC. The assistant can return a link to the result. You can try the entire workflow with Folio’s sample and local voices.
 
+Open **Assistant → Connect a chat app** for this PC’s configuration. Open a book first to copy a prompt for that exact title. For a more hands-on casting session, try this request.
+
+> Ask to read my script. Find the characters with the most dialogue, audition two voices on a line they actually say, and play a short scene with the cast. Save our decisions in the notebook.
+
+Folio asks before sharing the script and notebook. Access lasts one hour for that book and connection. Use **Assistant → Stop sharing** to end it sooner. You can make an audiobook without sharing the text in chat.
+
+![Assistant conversation starters and the Stop sharing control for the sample book](docs/assistant.png)
+
 ## Optional local models
 
 - Run **Setup narrators.cmd** for Breeze TTS 2 and Fish Audio S2 Pro. Compare the same passage in both engines and save a favorite for new books. Allow about 13 GB. Read the [installation guide and noncommercial model terms](docs/narrators.md).
@@ -46,6 +54,13 @@ To choose a narrator before importing a book, start with **Compare voices** in t
 5. **Pronunciations** saves phonetic spellings and optional IPA. Mesmer approximates IPA. Other engines use the spelling. Apply an entry to one line, character, book, series or the whole library. Captions keep the printed text.
 6. **Record chapter** plays the result. Lock good takes before recasting. **Retake** requests new audio for one line. An engine may still return the same sound. Stop a job and repeat the same action to resume from saved work.
 7. **Export** offers additional formats, an individual chapter, the destination folder and speech checks. With English checks enabled, suspected differences pause export. Select **Check script**, listen, approve or retake, then export again. Speaker guesses, OCR and transcription can all make mistakes.
+
+### Work through a long book
+
+- Search **Library** by title, author or series and filter by recording status. In **Overview**, filter the chapters, then record the first unfinished match or open a chapter in **Script**.
+- In **Script**, use **J** and **K** to move between lines, **Enter** to edit the selected line, **P** to play a take and **/** to search. **Save & next** and **Approve & next** keep you moving through a review queue.
+- In **Voice cast**, edit a role and use **Find a line** to compare two voices on the same dialogue. Press **A** or **B** in the blind audition to listen. Trying the winner updates the draft. Select **Save role** to keep it. Changing player speed only changes what you hear while listening.
+- In **Notebook**, keep notes on the whole book or a specific character. Merge duplicate roles to move their notes, aliases and lines together. Notes stay out of the spoken script, captions and connected analysis.
 
 ![Folio script with individual speakers and playback controls](docs/script.png)
 
@@ -83,4 +98,4 @@ Set-Location ..
 .venv\Scripts\python.exe tools\test_mcp.py
 ~~~
 
-Set `$env:TEST_QWEN = '1'` for the optional Qwen tests or `$env:TEST_NARRATORS = '1'` to record and check speech with both Breeze and Fish after installing them together. Playwright uses installed Edge by default. The desktop smoke test runs a hidden window and a temporary library. Close other Folio windows before running it. The MCP smoke test runs two real stdio clients against a temporary library and checks local auditions, casting, reconnection and M4B and MP3 export. The tests do not call paid services.
+Set `$env:TEST_QWEN = '1'` for the optional Qwen tests or `$env:TEST_NARRATORS = '1'` to record and check speech with both Breeze and Fish after installing them together. Playwright uses installed Edge by default. The desktop smoke test runs a hidden window and a temporary library alongside any open Folio window. The MCP smoke test runs two real stdio clients against a temporary library. It checks sharing, reading, notes, local auditions, a cast scene, reconnection, M4B, MP3, a read-along and captions. The tests use local voices and synthetic provider responses.
