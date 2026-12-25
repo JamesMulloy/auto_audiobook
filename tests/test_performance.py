@@ -99,3 +99,24 @@ def test_empty_request_and_unrecognized_fields_are_rejected(book):
         performance(book, [])
     with pytest.raises(ValueError):
         Part(speaker="Tess", aliases="T", rate=1)
+
+
+def test_explicit_new_role_preserves_existing_performances(book):
+    performance(book, [Part(speaker="Dockhand", voice="mesmer:maeve", create=True, rate=0.96)])
+    role = next(a for a in db.project(book)["actors"] if a["name"] == "Dockhand")
+    assert role["voice"] == "mesmer:maeve" and role["rate"] == 0.96 and role["n"] == 0
+    assert takes(book) == ["old.wav"] * 4
+
+
+@pytest.mark.parametrize("name", ["tess", "THERESA", "Narrator", "Unknown", "  "])
+def test_ambiguous_or_reserved_names_block_all_new_roles(book, name):
+    before = db.project(book)
+    with pytest.raises(ValueError):
+        performance(
+            book,
+            [
+                Part(speaker="Dockhand", voice="mesmer:maeve", create=True),
+                Part(speaker=name, voice="mesmer:maeve", create=True),
+            ],
+        )
+    assert db.project(book) == before

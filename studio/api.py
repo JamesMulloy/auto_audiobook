@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import secrets
+import sys
 import tempfile
 from pathlib import Path
 from typing import Literal
@@ -18,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
-from . import assistant, audio, editing, engines, openrouter_speech, providers
+from . import assistant, audio, editing, engines, notebook, openrouter_speech, providers, sharing
 from .db import (
     MEDIA,
     ORIGINALS,
@@ -49,6 +50,7 @@ _during_job = {
     "/api/open",
     "/api/discover",
     "/api/approval",
+    "/api/chat-access/revoke",
     "/api/assistant/stop_job",
     *("/api/assistant/" + name for name in assistant.READ_ONLY),
 }
@@ -144,13 +146,29 @@ def ready():
 
 
 @app.post("/api/assistant/{command}")
-def control(command: str, data: dict):
+def control(command: str, data: dict, request: Request):
     if command not in assistant.COMMANDS:
         raise ValueError("Unknown Folio command.")
+    client = sharing.connection.set(request.headers.get("x-folio-client", ""))
     try:
         return assistant.COMMANDS[command](**data)
     except ValidationError as e:
         raise RequestValidationError(e.errors()) from None
+    finally:
+        sharing.connection.reset(client)
+
+
+@app.get("/api/chat-access")
+def chat_access():
+    python = Path(sys.executable).with_name("python.exe")
+    server = Path(__file__).resolve().parents[1] / "folio_mcp.py"
+    return dict(grants=sharing.active(), command=str(python), args=[str(server)])
+
+
+@app.post("/api/chat-access/revoke")
+def revoke_access(book: str):
+    sharing.revoke(book)
+    return True
 
 
 @app.get("/api/setup")
@@ -294,6 +312,31 @@ def update_book(book: str, data: editing.BookDetails):
 def archive(book: str, archived: bool):
     with db() as con:
         change(con, "books", book, dict(archived=int(archived)))
+    if archived:
+        sharing.revoke(book)
+    return True
+
+
+class Note(BaseModel, extra="forbid"):
+    title: str
+    body: str
+    actor: str = ""
+    note_id: str = ""
+
+
+@app.get("/api/books/{book}/notes")
+def notes(book: str):
+    return notebook.get_notes(book)
+
+
+@app.post("/api/books/{book}/notes")
+def save_note(book: str, data: Note):
+    return notebook.save_note(book, **data.model_dump())
+
+
+@app.delete("/api/books/{book}/notes/{note_id}")
+def delete_note(book: str, note_id: str):
+    notebook.delete_note(book, note_id)
     return True
 
 

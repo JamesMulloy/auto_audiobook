@@ -50,6 +50,7 @@ class Actor(BaseModel):
 
 class Part(BaseModel, extra="forbid"):
     speaker: str = Field(min_length=1, max_length=100)
+    create: bool = False
     voice: str | None = Field(default=None, min_length=1, max_length=400)
     rate: float | None = Field(default=None, ge=0.7, le=1.4)
     direction: str | None = Field(default=None, max_length=500)
@@ -89,11 +90,17 @@ def performance(book: str, parts: list[Part], solo: bool | None = None) -> None:
     if not parts and solo is None:
         raise ValueError("Choose a narration mode or change at least one speaking part.")
     edits = {}
+    new_roles = {}
     for part in parts:
         name = part.speaker.strip().casefold()
-        if name in edits:
+        if name in edits or name in new_roles:
             raise ValueError(f"Specify {part.speaker} only once.")
-        fields = part.model_dump(exclude={"speaker"}, exclude_none=True)
+        fields = part.model_dump(exclude={"speaker", "create"}, exclude_none=True)
+        if part.create:
+            if not name or not part.voice or name in {"narrator", "unknown"}:
+                raise ValueError("Choose a new character name and an available voice.")
+            new_roles[name] = Actor(name=part.speaker.strip(), **fields)
+            continue
         if not fields:
             raise ValueError("Set a voice, rate or direction for each speaking part.")
         edits[name] = fields
@@ -106,13 +113,20 @@ def performance(book: str, parts: list[Part], solo: bool | None = None) -> None:
         actors = {a["name"].casefold(): a for a in rows(con, "SELECT * FROM actors WHERE book=?", book)}
         if "narrator" not in actors:
             raise ValueError("That book is no longer in the library.")
+        aliases = {
+            alias.strip().casefold() for a in actors.values() for alias in a["aliases"].split(",")
+        }
+        for name, role in new_roles.items():
+            if name in actors or name in aliases:
+                raise ValueError(f"{role.name!r} already exists as a name or alias. Check the cast.")
+            add(con, "actors", dict(id=uid(), book=book, **role.model_dump()))
         for name in edits:
             if name not in actors:
                 raise ValueError(f"No speaker named {name!r} in this book's cast.")
 
         was_solo = is_solo(con, book)
         now_solo = was_solo if solo is None else solo
-        changed = was_solo != now_solo
+        changed = was_solo != now_solo or bool(new_roles)
         narrator = actors["narrator"]
         # Compare the old cast to the new solo voice, or the old solo voice to the new cast.
         if not was_solo and now_solo:
@@ -193,6 +207,7 @@ def merge(book, actor, target):
             target,
             dict(aliases=", ".join(i for i in [new["aliases"], old["name"], old["aliases"]] if i)),
         )
+        con.execute("UPDATE notes SET actor=? WHERE book=? AND actor=?", (target, book, actor))
         con.execute("DELETE FROM actors WHERE id=?", (actor,))
         touch(con, book)
 

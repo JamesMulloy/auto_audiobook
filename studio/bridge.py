@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import secrets
 import subprocess
 import sys
 import time
@@ -16,6 +17,7 @@ from . import providers
 from .db import ROOT
 
 SESSION = ROOT / "assistant.session"
+_CLIENT = secrets.token_hex(16)
 
 
 @contextmanager
@@ -44,7 +46,7 @@ def _connect(client):
     try:
         port, token = json.loads(providers.reveal(SESSION.read_text(encoding="ascii")))
         url = f"http://127.0.0.1:{int(port)}/api/assistant/"
-        headers = {"x-assistant-key": token}
+        headers = {"x-assistant-key": token, "x-folio-client": _CLIENT}
         response = client.get(url + "ready", headers=headers, timeout=1)
         if response.is_success and response.json() == "Folio":
             return url, headers

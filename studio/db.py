@@ -78,6 +78,12 @@ def init():
           id TEXT PRIMARY KEY, book TEXT REFERENCES books ON DELETE CASCADE, name TEXT COLLATE NOCASE,
           voice TEXT, aliases TEXT DEFAULT '', direction TEXT DEFAULT '', rate REAL DEFAULT 1,
           UNIQUE(book,name));
+        CREATE TABLE IF NOT EXISTS notes(
+          id TEXT PRIMARY KEY, book TEXT NOT NULL REFERENCES books ON DELETE CASCADE,
+          actor TEXT REFERENCES actors ON DELETE SET NULL, title TEXT NOT NULL,
+          body TEXT NOT NULL, updated REAL NOT NULL);
+        CREATE INDEX IF NOT EXISTS notes_by_book ON notes(book,updated);
+        CREATE INDEX IF NOT EXISTS notes_by_actor ON notes(actor);
         CREATE TABLE IF NOT EXISTS lines(
           id TEXT PRIMARY KEY, chapter TEXT REFERENCES chapters ON DELETE CASCADE, idx INTEGER, original TEXT, text TEXT,
           speaker TEXT COLLATE NOCASE, kind TEXT, scene INTEGER, emotion TEXT, delivery TEXT, confidence REAL, review TEXT,
@@ -282,6 +288,7 @@ def save_book(raw, title="", author="", series="", profile="fiction", book=None,
 
 STATS = """count(l.id) AS total, coalesce(sum(l.audio<>'' OR l.kind='silence'),0) AS ready,
     coalesce(sum(l.review<>'' OR l.issue<>''),0) AS flagged, coalesce(sum(length(l.text)),0) AS chars,
+    coalesce(sum(CASE WHEN l.audio='' AND l.kind<>'silence' THEN length(l.text) ELSE 0 END),0) AS pending_chars,
     coalesce(sum(l.seconds+(l.pause+l.before)/1000.0),0) AS seconds"""
 
 

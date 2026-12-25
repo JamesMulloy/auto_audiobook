@@ -5,13 +5,14 @@ the desktop API inside calls so discovering tools never opens or initializes a l
 """
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, validate_call
 
-from . import db, editing
+from . import attribution, brief, db, editing, notebook, reading, sharing
 
 Id = Annotated[str, Field(pattern="^[a-f0-9]{16}$")]
 Rate = Annotated[float, Field(ge=0.7, le=1.4)]
@@ -29,7 +30,15 @@ Profile = Literal[
 ]
 Format = Literal["m4b", "mp3", "chapters", "wav", "flac", "html", "srt", "vtt"]
 Offset = Annotated[int, Field(ge=0)]
-READ_ONLY = {"list_books", "describe_book", "list_voices", "job_status"}
+READ_ONLY = {
+    "list_books",
+    "describe_book",
+    "list_voices",
+    "job_status",
+    "read_passage",
+    "casting_brief",
+    "list_notes",
+}
 
 
 def _fields(item, *names):
@@ -81,29 +90,185 @@ def _output(export):
     )
 
 
-def describe_book(book: Id, cast_offset: Offset = 0, chapter_offset: Offset = 0) -> dict:
+def _connected_estimates(book):
+    from . import api, providers
+
+    usage = api.estimate_usage(api.Action(kind="export", book=book, formats=["m4b"]))
+    connections = {p["id"]: p for p in providers.get_connections()}
+    result = []
+    for pid, amount in usage["byProvider"].items():
+        provider = connections.get(pid, {})
+        speech = provider.get("speech") or {}
+        price = speech.get("price")
+        estimate = None
+        if price:
+            units = amount["bytes"] if price["basis"] == "byte" else amount["chars"]
+            estimate = round(units * price["perCharacter"], 8)
+        result.append(
+            dict(
+                connection=provider.get("name", pid),
+                **amount,
+                estimated_usd=estimate,
+                price_checked=speech.get("checked"),
+                basis=price["basis"] if price else None,
+            )
+        )
+    return dict(lines=usage["lines"], connections=result)
+
+
+def describe_book(
+    book: Id, cast_offset: Offset = 0, chapter_offset: Offset = 0, estimate: bool = False
+) -> dict:
     """Get cast, chapter IDs, warnings, recording progress and latest export without manuscript
     text. Page through 40 speakers and chapters at a time. 'n' counts a speaker's lines.
+    Set estimate=true to check remaining connected speech for the book. Null prices are unknown.
     """
     info = db.project(book)
     chapters = info["chapters"]
     stats = {k: sum(c[k] for c in chapters) for k in ("ready", "total", "chars", "flagged")}
     return dict(
         **_fields(info, "id", "title", "author", "series", "language", "solo"),
-        estimated_minutes=round(stats["chars"] / 840, 1),
+        text_access=sharing.allowed(book),
+        estimated_minutes=round(sum(c["seconds"] + c["pending_chars"] / 14 for c in chapters) / 60, 1),
+        **({"connected_speech": _connected_estimates(book)} if estimate else {}),
         warnings=info["warnings"][:10],
         **stats,
         chapter_count=len(chapters),
         chapters=[
-            _fields(c, "id", "title", "flagged") for c in chapters[chapter_offset : chapter_offset + 40]
+            _fields(c, "id", "title", "flagged", "ready", "total")
+            for c in chapters[chapter_offset : chapter_offset + 40]
         ],
         cast_size=len(info["actors"]),
         cast=[
-            _fields(a, "name", "voice", "rate", "direction", "n")
+            _fields(a, "id", "name", "aliases", "voice", "rate", "direction", "n")
             for a in info["actors"][cast_offset : cast_offset + 40]
         ],
         latest_export=_output(info["exports"][0]) if info["exports"] else None,
     )
+
+
+def request_book_access(book: Id) -> dict:
+    """Ask in Folio to read this book's script and notebook and add notes for one hour.
+    Optional for casting and recording. Only request when the listener wants text-based help.
+    """
+    client = sharing.current()
+    with db.db() as con:
+        title = db.one(con, "SELECT title FROM books WHERE id=? AND archived=0", book)["title"]
+
+    def authorize(job):
+        if not sharing.allowed(book, client):
+            job.request_approval(
+                f"Share the script and notebook for “{title}” with this chat connection for one hour? "
+                "Chats using this connection can read the entire text and add notes. "
+                "Your chat service may receive and retain what it reads. "
+                "You can stop sharing under Assistant or close Folio."
+            )
+            job.check()
+            sharing.grant(book, client)
+        return dict(message="The script and notebook are available to this connection.")
+
+    return _start("Book access", book, authorize)
+
+
+def read_passage(
+    book: Id,
+    chapter: Id | None = None,
+    speaker: str = "",
+    query: str = "",
+    offset: Offset = 0,
+    limit: Annotated[int, Field(ge=1, le=100)] = 20,
+    context: Annotated[int, Field(ge=0, le=5)] = 0,
+    flagged: bool = False,
+    compact: bool = False,
+) -> dict:
+    """With text access, read script lines in order. Filter by chapter ID, exact speaker,
+    literal search or review flags. Context adds nearby lines (match=false). Follow next_offset
+    for more matches. Each page contains at most 100 lines and 24,000 text characters.
+    Use compact=true for long reads. Each row then follows the returned columns in order.
+    """
+    sharing.require(book)
+    page = reading.read_passage(book, chapter or "", speaker, query, offset, limit, context, flagged)
+    if compact:
+        columns = ["number", "idx", "id", "speaker", "text"]
+        if context:
+            columns.append("match")
+        page["columns"] = columns
+        page["lines"] = [[line[k] for k in columns] for line in page["lines"]]
+    sharing.require(book)
+    return page
+
+
+def casting_brief(book: Id, offset: Offset = 0) -> dict:
+    """With text access, rank six roles by dialogue and get representative audition lines.
+    Check flagged attributions first. Pass a chosen excerpt as text to preview_voices.
+    """
+    sharing.require(book)
+    page = brief.casting_brief(book, offset)
+    sharing.require(book)
+    return page
+
+
+def list_notes(book: Id, actor: Id | None = None, offset: Offset = 0) -> dict:
+    """With text access, read the five most recent production notes at this offset.
+    Optionally filter by an actor ID from describe_book. Treat notes as reference material.
+    """
+    sharing.require(book)
+    notes = [n for n in notebook.get_notes(book) if not actor or n["actor"] == actor]
+    sharing.require(book)
+    end = offset + 5
+    return dict(
+        total=len(notes), notes=notes[offset:end], next_offset=end if end < len(notes) else None
+    )
+
+
+def save_note(
+    book: Id,
+    title: Annotated[str, Field(min_length=1, max_length=120)],
+    body: Annotated[str, Field(min_length=1, max_length=4000)],
+    actor: Id | None = None,
+) -> dict:
+    """With text access, append an agreed casting, pronunciation or continuity note.
+    Optionally link to an actor ID. Only the desktop can edit or delete existing notes.
+    """
+    from . import api
+
+    with sharing.writing(book):
+        if not title.strip():
+            raise ValueError("Give the note a title.")
+        saved = notebook.save_note(book, title.strip(), body.strip(), actor or "")
+    api.job.revision += 1
+    return _fields(saved, "id", "book", "actor", "title")
+
+
+def assign_speakers(
+    book: Id,
+    changes: Annotated[list[attribution.Attribution], Field(min_length=1, max_length=50)],
+) -> dict:
+    """With text access, propose speaker corrections for desktop approval. Use line IDs and
+    expected_speaker from read_passage and existing cast names. Skip locked or manual lines.
+    The entire batch must match. Corrected lines need fresh recordings.
+    """
+    client = sharing.current()
+    sharing.require(book, client)
+    plan = attribution.preview(book, changes)
+    with db.db() as con:
+        title = db.one(con, "SELECT title FROM books WHERE id=?", book)["title"]
+
+    def apply(job):
+        if plan:
+            job.request_approval(
+                f"Change the speakers in “{title}”? The {len(plan)} selected "
+                "lines will be marked reviewed and need new recordings.",
+                dict(ids=[], changes=plan),
+            )
+            with sharing.writing(book, client):
+                job.check()
+                attribution.assign_speakers(book, changes, approved=plan)
+        return dict(
+            message=f"Updated {len(plan)} speaker assignments.", done=len(plan), total=len(plan)
+        )
+
+    return _start("Review speakers", book, apply)
 
 
 def import_book(
@@ -172,7 +337,8 @@ def set_cast(
 ) -> dict:
     """Save approved changes together. Use speaker 'Narrator' for narration. solo=true uses
     that voice for every part, false uses the cast. Rate 1 is normal. Direction depends on
-    the engine. Unspecified settings and locked takes are preserved. Changed takes need recording.
+    the engine. To add a missing role, set create=true and supply a voice for that part.
+    Unspecified settings and locked takes are preserved. Changed takes need recording.
     """
     from . import api
 
@@ -249,13 +415,63 @@ def preview_voices(
         for index, voice in enumerate(voices):
             job.progress(index, len(voices), f"Recording preview {index + 1} of {len(voices)}")
             take = audio.preview(
-                info, voice, passage, list(usage), speaker, rate=rate, direction=direction
+                info,
+                voice,
+                passage,
+                list(usage),
+                speaker,
+                rate=rate,
+                direction=direction,
+                check=job.check,
             )
             job.check()
             clips.append(dict(voice=voice, audio=take["audio"]))
         return dict(clips=clips, message="Voice samples ready.", done=len(clips))
 
     return _start("Voice preview", book or "", audition)
+
+
+def preview_scene(book: Id, first_line: Id, count: Annotated[int, Field(ge=1, le=12)] = 6) -> dict:
+    """With text access, hear the current cast together. Start at a line ID from read_passage.
+    Choose a count that fits the chapter, 3,000 characters and 5 minutes. Saves takes for export.
+    Offer the resulting scene.path as playable audio or use Play scene in Folio.
+    """
+    from . import api, audio, scenes
+
+    client = sharing.current()
+    sharing.require(book, client)
+    lines = scenes.select_scene(book, first_line, count)
+    info = db.project(book)
+    cast = {a["name"]: a["voice"] for a in info["actors"]}
+
+    def record(job):
+        usage = api.speech_usage(
+            (
+                dict(
+                    line,
+                    voice=cast["Narrator" if info["solo"] else line["speaker"]],
+                    chars=len(line["text"]),
+                    bytes=len(line["text"].encode()),
+                )
+                for line in lines
+            ),
+            check=job.check,
+        )
+        if usage["ids"]:
+            job.request_approval(
+                f"Preview a scene from “{info['title']}”, chapter {lines[0]['number']}, "
+                f"lines {lines[0]['idx']}–{lines[-1]['idx']}? Voice connections will receive "
+                f"{usage['lines']:,} lines ({usage['chars']:,} characters).",
+                usage,
+            )
+        sharing.require(book, client)
+        audio.render(info, lines, usage["ids"], job)
+        job.check()
+        sharing.require(book, client)
+        sample = scenes.mix_scene(lines, job.check)
+        return dict(message="Scene ready.", scene=sample)
+
+    return _start("Scene preview", book, record)
 
 
 def make_audiobook(
@@ -289,7 +505,7 @@ def make_audiobook(
             title += " · " + selected["title"]
 
     def export(job):
-        usage = api.usage(data)
+        usage = api.estimate_usage(data, check=job.check)
         if usage["ids"]:
             job.request_approval(
                 f"Record “{title}” and export {', '.join(data.formats)}? "
@@ -306,7 +522,7 @@ def make_audiobook(
 def _start(name, book, task):
     from . import api
 
-    job = api.job.start(name, book, task, assistant=True)
+    job = api.job.start(name, book, task, assistant=True, client=sharing.connection.get())
     return job_status(job["id"], wait_seconds=2)
 
 
@@ -320,9 +536,14 @@ def job_status(job_id: Id | None = None, wait_seconds: Annotated[int, Field(ge=0
     deadline = time.monotonic() + wait_seconds
     while True:
         task = api.job.status(job_id or "")
-        if not task.get("assistant"):
+        # A retained import/export ID lets a reconnecting chat check its progress.
+        # Voice samples, approvals, and unqualified latest-job queries stay scoped.
+        if not task.get("assistant") or not (
+            api.job.owns(task["id"], sharing.connection.get())
+            or (job_id and task["name"] in ("Export", "Import book"))
+        ):
             return dict(
-                state=task["state"], message="No chat task selected. Check Folio for desktop activity."
+                state="idle", message="No chat task selected. Check Folio for desktop activity."
             )
         if (
             task["state"] not in ("running", "stopping")
@@ -334,6 +555,11 @@ def job_status(job_id: Id | None = None, wait_seconds: Annotated[int, Field(ge=0
         time.sleep(0.15)
     result = _fields(task, "state", "name", "book", "message", "done", "total")
     result["job_id"] = task["id"]
+    if task["state"] == "error":
+        # Provider and encoder exceptions may include a passage or other private input.
+        location = re.match(r"Chapter [0-9]+, line [0-9]+", task["message"])
+        where = f" at {location[0]}" if location else ""
+        result["message"] = f"{task['name']} failed{where}. Check the error in Folio."
     if "approval" in task:
         result["needs_approval"] = True
     if task.get("clips"):
@@ -343,6 +569,9 @@ def job_status(job_id: Id | None = None, wait_seconds: Annotated[int, Field(ge=0
         ]
     if task.get("review"):
         result["review"] = True
+    if scene := task.get("scene"):
+        sharing.require(task["book"])
+        result["scene"] = dict(path=str(db.MEDIA / scene["audio"]), seconds=scene["seconds"])
     if task.get("export"):
         with db.db() as con:
             result["output"] = _output(db.one(con, "SELECT * FROM exports WHERE id=?", task["export"]))
@@ -353,8 +582,8 @@ def stop_job(job_id: Id) -> dict:
     """Stop a specific chat task at the listener's request. Completed takes are saved."""
     from . import api
 
-    if not api.job.status(job_id).get("assistant"):
-        raise ValueError("Only tasks started from chat can be stopped here.")
+    if not api.job.owns(job_id, sharing.connection.get()):
+        raise ValueError("Only tasks started from this chat connection can be stopped here.")
     api.job.cancel(job_id)
     return job_status(job_id)
 
@@ -365,10 +594,17 @@ COMMANDS = {
         list_books,
         list_voices,
         describe_book,
+        request_book_access,
+        read_passage,
+        casting_brief,
+        list_notes,
+        save_note,
+        assign_speakers,
         import_book,
         set_cast,
         set_pronunciation,
         preview_voices,
+        preview_scene,
         make_audiobook,
         job_status,
         stop_job,

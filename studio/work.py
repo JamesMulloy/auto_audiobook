@@ -21,6 +21,7 @@ class Job:
         self.stop = threading.Event()
         self.data = {"state": "idle"}
         self.history = deque(maxlen=32)
+        self._owners = deque(maxlen=self.history.maxlen + 1)
         self.revision = 0
         self.decision = threading.Event()
 
@@ -37,7 +38,11 @@ class Job:
                     return dict(item, assistantRevision=self.revision)
         raise ValueError("Task not found. Check the book for saved recordings and exports.")
 
-    def start(self, name, book, func, *, assistant=False):
+    def owns(self, id, client):
+        with self.guard:
+            return (id, client) in self._owners
+
+    def start(self, name, book, func, *, assistant=False, client=""):
         with self.guard:
             self.ensure_idle()
             if "id" in self.data:
@@ -55,6 +60,8 @@ class Job:
                 started=time.time(),
                 seconds=0,
             )
+            if assistant:
+                self._owners.append((self.data["id"], client))
             threading.Thread(target=self._go, args=(func,), name=name, daemon=True).start()
             return self.data.copy()
 
