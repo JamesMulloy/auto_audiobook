@@ -153,7 +153,19 @@ _BLOCKS = {
 _SKIP = {"head", "script", "style", "template", "noscript"}
 
 
-def _html_blocks(markup: str, warnings: list[str]) -> list[Block]:
+def _navigation(node):
+    types = node.get("epub:type", "").split()
+    roles = node.get("role", "").split()
+    if "toc" in types or "doc-toc" in roles:
+        return "toc"
+    if "page-list" in types or "landmarks" in types or "doc-pagelist" in roles:
+        return "auxiliary"
+    return ""
+
+
+def _html_blocks(
+    markup: str, warnings: list[str], *, labels: dict[str, str] | None = None, navigation=False
+) -> list[Block]:
     """Walk inline runs together. Adding spaces around every span corrupts words."""
     if not markup.strip():
         return []
@@ -162,8 +174,14 @@ def _html_blocks(markup: str, warnings: list[str]) -> list[Block]:
     if any(entry.level_name == "FATAL" for entry in parser.error_log):
         raise ValueError("The book contains incomplete or excessively nested HTML.")
     result, buffer = [], []
+    chapter = ""
+
+    def append(piece):
+        if piece and (buffer or piece.strip()):
+            buffer.append(piece)
 
     def flush(kind):
+        nonlocal chapter
         text = " ".join("".join(buffer).split())
         buffer.clear()
         if text:
@@ -171,11 +189,22 @@ def _html_blocks(markup: str, warnings: list[str]) -> list[Block]:
                 kind = "heading"
             if kind == "thought" and not re.search(r"\b(?:thought|thinks)\b", text, re.IGNORECASE):
                 kind = ""
-            result.append(Block(text, kind))
+            if chapter and kind == "heading":
+                chapter = text
+            elif chapter and result and result[-1].kind == "heading":
+                # Some contents links land just below the printed title.
+                chapter = ""
+            result.append(Block(text, kind, chapter=chapter))
+            chapter = ""
 
     def walk(node, kind=""):
+        nonlocal chapter
         tag = node.tag
         if not isinstance(tag, str) or tag in _SKIP:
+            return
+        if navigation and tag == "nav" and _navigation(node) and node.find(".//a[@href]") is not None:
+            flush(kind)
+            warnings.append("EPUB navigation lists were left out of the script.")
             return
         if tag == "br":
             flush(kind)
@@ -204,12 +233,16 @@ def _html_blocks(markup: str, warnings: list[str]) -> list[Block]:
                 kind = "letter"
             elif tag == "p" and not kind and node.find("em") is not None:
                 kind = "thought"
-        if node.text:
-            buffer.append(node.text)
+        # Empty anchors before a paragraph point at the next readable block.
+        # Never split a word or paragraph at an inline link target.
+        if labels and not buffer and not chapter:
+            anchor = node.get("id") or (node.get("name") if tag == "a" else None)
+            if anchor:
+                chapter = labels.get(anchor, "")
+        append(node.text)
         for child in node:
             walk(child, kind)
-            if child.tail:
-                buffer.append(child.tail)
+            append(child.tail)
         if tag in _BLOCKS:
             flush(kind)
 
@@ -222,18 +255,37 @@ def _html_blocks(markup: str, warnings: list[str]) -> list[Block]:
 
 def _toc(archive, manifest, warnings):
     """Recover human titles even when chapter text starts without a heading."""
-    labels = {}
+    labels, legacy = {}, {}
     for name, item in manifest.values():
         if not name or name not in archive:
             continue
         try:
             if "nav" in item.get("properties", "").split():
+                data = archive.read(name)
+                try:
+                    markup = _decode(data, warnings)
+                except ValueError:
+                    warnings.append(
+                        "The table of contents could not be decoded. Check the chapter names."
+                    )
+                    continue
                 nav = html.document_fromstring(
-                    archive.read(name), parser=html.HTMLParser(encoding="utf-8", no_network=True)
+                    markup.encode("utf-8"),
+                    parser=html.HTMLParser(encoding="utf-8", no_network=True),
                 )
-                entries = [(a.get("href", ""), a.text_content()) for a in nav.findall(".//nav//a")]
+                menus = nav.findall(".//nav")
+                contents = [menu for menu in menus if _navigation(menu) == "toc"]
+                if not contents:
+                    contents = [menu for menu in menus if not _navigation(menu)]
+                entries = [
+                    (a.get("href", ""), a.text_content())
+                    for menu in contents
+                    for a in menu.findall(".//a")
+                ]
+                target = labels
             elif item.get("media-type") == "application/x-dtbncx+xml":
                 ncx = _xml(archive.read(name))
+                target = legacy
                 entries = [
                     (point.find("./{*}content").get("src", ""), _value(point, "text"))
                     for point in ncx.findall(".//{*}navPoint")
@@ -242,12 +294,17 @@ def _toc(archive, manifest, warnings):
             else:
                 continue
             for href, text in entries:
-                reference = _resource(name, href)
+                try:
+                    reference = name if href.startswith("#") else _resource(name, href)
+                except ValueError:
+                    warnings.append("An invalid table of contents link was ignored.")
+                    continue
                 if reference and text.strip():
-                    labels.setdefault(reference, " ".join(text.split())[:200])
+                    fragment = unquote(urlsplit(href).fragment)
+                    target.setdefault(reference, {}).setdefault(fragment, " ".join(text.split())[:200])
         except etree.LxmlError:
             warnings.append("The table of contents could not be read. Check the chapter names.")
-    return labels
+    return legacy | labels
 
 
 def _epub(archive, progress, warnings):
@@ -302,22 +359,96 @@ def _epub(archive, progress, warnings):
                 f"Section {index} contains media or external content. Check the original EPUB."
             )
             continue
-        content = _html_blocks(_decode(archive.read(name), warnings), warnings)
+        navigation = "nav" in item.get("properties", "").split()
+        titles = labels.get(name, {})
+        content = _html_blocks(
+            _decode(archive.read(name), warnings), warnings, labels=titles, navigation=navigation
+        )
         if not content:
-            warnings.append(f"Section {index} has no readable text. Check for images or a blank page.")
+            if not navigation:
+                warnings.append(
+                    f"Section {index} has no readable text. Check for images or a blank page."
+                )
             continue
         section += 1
         first = content[0]
-        first.chapter = (
-            first.text if first.kind == "heading" else labels.get(name, f"Section {section}")
-        )
-        if "nav" in item.get("properties", "").split() or ref.get("linear") == "no":
+        if first.kind == "heading":
+            first.chapter = first.text
+        elif not first.chapter:
+            # A single broken bookmark can still supply a file-level title.
+            if len(titles) == 1 and not any(block.chapter for block in content):
+                first.chapter = next(iter(titles.values()))
+            else:
+                first.chapter = titles.get("", f"Section {section}")
+        if navigation or ref.get("linear") == "no":
             content[0].issue = "Check whether to read this supplementary section"
         blocks.extend(content)
     return blocks, _value(package, "title"), _value(package, "creator"), cover
 
 
-def _docx(archive, warnings):
+def _word_content(tree, warnings):
+    """Keep the current revision and one readable representation of each drawing."""
+    revisions = list(tree.iterdescendants("{*}del", "{*}moveFrom"))
+    if revisions:
+        warnings.append("Tracked changes were found. Deleted text was left out of the script.")
+    for node in revisions:
+        node.getparent().remove(node)
+    for alternate in reversed(tree.findall(".//{*}AlternateContent")):
+        branches = alternate.findall("./{*}Choice") + alternate.findall("./{*}Fallback")
+        if branches:
+            selected = next(
+                (b for b in branches if any((t.text or "").strip() for t in b.iter("{*}t"))),
+                branches[0],
+            )
+            for branch in branches:
+                if branch is not selected:
+                    alternate.remove(branch)
+
+
+def _word_paragraphs(paragraph, warnings):
+    text = []
+    for event, child in etree.iterwalk(paragraph, events=("start", "end")):
+        if not isinstance(child.tag, str):
+            continue
+        tag = etree.QName(child).localname
+        if tag == "p" and child is not paragraph:
+            # A text box can have multiple paragraphs inside a single drawing run.
+            if text:
+                yield "".join(text)
+                text.clear()
+        elif event == "start":
+            if tag == "t":
+                text.append(child.text or "")
+            elif tag == "tab" and etree.QName(child.getparent()).localname == "r":
+                text.append("\t")
+            elif tag == "noBreakHyphen":
+                text.append("‑")
+            elif tag in ("br", "cr"):
+                text.append("\n")
+            elif tag == "drawing":
+                warnings.append("Check embedded illustrations and text boxes in the original document.")
+    if text or paragraph.find(".//{*}p") is None:
+        yield "".join(text)
+
+
+def _word_blocks(body, hint, profile):
+    # Keep layout breaks in the source, but parse quotations across them.
+    prose = []
+    for block in lines(body):
+        if hint and block.text.strip():
+            block.kind = hint
+        if not block.kind and block.text.strip() and profile not in ("poetry", "experimental", "drama"):
+            prose.append(block.text)
+            continue
+        if prose:
+            yield Block("\n".join(prose))
+            prose.clear()
+        yield block
+    if prose:
+        yield Block("\n".join(prose))
+
+
+def _docx(archive, warnings, profile):
     document = _xml(archive.read("word/document.xml"))
     title = author = ""
     if "docProps/core.xml" in archive:
@@ -325,42 +456,24 @@ def _docx(archive, warnings):
         title, author = _value(props, "title"), _value(props, "creator")
 
     def paragraphs(tree, kind=""):
+        _word_content(tree, warnings)
         for paragraph in tree.iter("{*}p"):
-            # Text boxes may contain paragraphs inside the outer paragraph.
-            # Their runs are already collected by iterdescendants below.
             if next(paragraph.iterancestors("{*}p"), None) is not None:
                 continue
             style = paragraph.find("./{*}pPr/{*}pStyle")
-            style_id = next(iter(style.attrib.values()), "") if style is not None else ""
-            text = []
-            for child in paragraph.iterdescendants():
-                if not isinstance(child.tag, str):
-                    continue
-                tag = etree.QName(child).localname
-                if tag == "t":
-                    text.append(child.text or "")
-                elif tag == "tab":
-                    text.append("\t")
-                elif tag in ("br", "cr"):
-                    text.append("\n")
-                elif tag == "drawing":
-                    warnings.append(
-                        "Check embedded illustrations and text boxes in the original document."
-                    )
-            body = "".join(text)
+            style_id = next(iter(style.attrib.values()), "").lower() if style is not None else ""
             hint = kind
-            if body.strip() and not hint:
+            if not hint:
                 if next(paragraph.iterancestors("{*}tbl"), None) is not None:
                     hint = "table"
-                elif style_id.lower() in ("heading1", "heading2") or is_heading(body.strip()):
+                elif style_id in ("heading1", "heading2"):
                     hint = "heading"
-                elif "verse" in style_id.lower() or "poem" in style_id.lower():
+                elif "verse" in style_id or "poem" in style_id:
                     hint = "poetry"
-            yield Block(body, hint)
+            for body in _word_paragraphs(paragraph, warnings):
+                yield from _word_blocks(body, hint, profile)
 
     blocks = list(paragraphs(document))
-    if document.find(".//{*}del") is not None:
-        warnings.append("Tracked changes were found. Deleted text was left out of the script.")
     for name in ("word/footnotes.xml", "word/endnotes.xml"):
         if name in archive:
             notes = [b for b in paragraphs(_xml(archive.read(name)), "footnote") if b.text.strip()]
@@ -450,7 +563,7 @@ def import_book(path: Path, *, profile: str = "fiction", progress=None, paragrap
                 if suffix == ".epub":
                     blocks, title, author, cover = _epub(archive, progress, warnings)
                 else:
-                    blocks, title, author, cover = _docx(archive, warnings)
+                    blocks, title, author, cover = _docx(archive, warnings, profile)
         except (BadZipFile, etree.LxmlError) as error:
             raise ValueError("This book appears damaged. Try a fresh, unlocked copy.") from error
     elif suffix == ".pdf":

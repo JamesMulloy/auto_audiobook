@@ -4,11 +4,13 @@ Use an unlocked EPUB if you have one. It usually supplies the reading order, tit
 
 | Source | What to check |
 | --- | --- |
-| EPUB | Files follow the spine in the book. Printed headings take priority over table-of-contents labels. Illustrations need a separate check. The importer reads text and available alt text without following external links. |
+| EPUB | Files follow the book’s reading order. Printed headings take priority over table-of-contents labels. The importer reads available alt text without following external links. Check illustrations separately. |
 | TXT or pasted text | Put chapter titles on their own lines. “Chapter One”, “Chapter II — The Crossing” and “Prologue” work. Bare numbers work when the book contains both 1 and 2 or both I and II on separate lines. A line of three asterisks starts a new scene. |
 | Markdown | Use level one or two headings for chapters. Check horizontal rules, tables and emphasized thoughts. The script reads link labels and leaves out the destinations. |
-| DOCX | Use Word’s Heading 1 or Heading 2 styles. Check text boxes and tables. Footnotes and endnotes appear after the body for review. Deleted revisions are omitted. |
+| DOCX | Use Word’s Heading 1 or Heading 2 styles. Manual line and page breaks stay visible in the source. The script keeps prose and dialogue together across breaks within a paragraph. Use a Verse or Poem style to keep verse lines separate. Check text boxes and tables. Footnotes and endnotes appear after the body for review. Deleted text is omitted and moved text is read at its destination. |
 | PDF | Check line order, headers, footers, page numbers and columns. The importer tries local OCR on pages without selectable text and pages dominated by a scan with very little selectable text. Scanned passages are flagged for review. |
+
+If an EPUB stores several chapters in one file, links in its table of contents can mark chapter starts. Check links that point into the middle of a paragraph, since the importer keeps that paragraph intact. In the EPUB navigation document, explicitly marked contents, page and landmark lists are skipped. Other text in that document remains available for review.
 
 For plain text, use UTF-8 if possible. UTF-16 and UTF-32 need byte order marks. A Windows-1252 fallback displays a warning. Scanned pages use the models bundled with RapidOCR. Fine print, curved pages and unusual alphabets may need correction. The app cannot infer a story from illustrations.
 

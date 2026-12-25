@@ -34,7 +34,11 @@ _HEADING = re.compile(
 _SUBTITLE = re.compile(r"(?:\s*[:.—–-]\s*.*|\s+[A-Z][^.!?]{0,90})")
 _DIVIDER = re.compile(r"(?:[\s*•❦⁂✦✧·~=#_–—-]){3,}|[❦⁂✦✧]")
 _BARE_NUMBER = re.compile(r"(?:\d{1,3}|[IVXLCDM]{1,8})\.?")
-_CUE = re.compile(r"^([^:\n]{1,44}):\s+(.+)", re.DOTALL)
+_STAGE = r"(?:\([^()\n]*\)|\[[^\]\n]*\])"
+_INITIALS = re.compile(r"(?:[A-Z]\.\s*){1,3}")
+_CUE_LABEL = rf"(?P<label>(?:(?:MR|MRS|MS|DR|PROF|CAPT)\.\s+)?[^:.\n()[\]]{{1,44}})(?:\s*{_STAGE})?"
+_CUE = re.compile(_CUE_LABEL + r"(?P<separator>[:.])\s+(?P<speech>.+)", re.DOTALL | re.I)
+_DIRECTION = re.compile(_STAGE + r"\s+(?=\S)")
 _END = re.compile(r"""(?:(?<![.?!…])[.?!…]++(?:\s*+[’'”"»)\]])*+(?=\s|$)|[。？！]+[」』”’]*)""")
 _ABBREV = re.compile(
     r"(?:\b(?:mr|mrs|ms|dr|jr|sr|st|prof|rev|gen|capt|lt|sgt|col|hon|etc|vs|e\.g|i\.e)|\b[A-Z])\.$",
@@ -42,6 +46,8 @@ _ABBREV = re.compile(
 )
 _OPEN = {'"': '"', "“": "”", "'": "'", "‘": "’", "«": "»", "„": "“", "「": "」", "『": "』"}
 _MARKS = re.compile("[" + "".join(_OPEN) + "".join(_OPEN.values()) + "]")
+_ELISION = re.compile(r"['’](?:tis|twas|twere|twill|em|cause|til|round|bout|neath|tween|n)\b", re.I)
+_SINGLE_BOUNDARY = re.compile(r"(?<!\w)'|'(?!\w)")
 _INNER = re.compile(r"‘[^’\n]+’|«[^»\n]+»|“[^”\n]+”|(?<!\w)'[^'\n]+'(?!\w)")
 _SPEECH = (
     r"said|says|say|asked|asks|answered|replied|replies|responded|retorted|told|"
@@ -53,12 +59,22 @@ _SPEECH = (
     r"gasped|hissed|growled|remarked|announced|inquired|dijo|preguntó|"
     r"respondió|dit|demanda|répondit|sagte|fragte|antwortete"
 )
-_NAME_PART = r"[A-ZÀ-ÖØ-ÞĀ-ŽΑ-ΩА-Я][\w'’\-]*"
+_NAME_PART = r"[A-ZÀ-ÖØ-ÞĀ-ŽΑ-ΩА-Я]\w*(?:['’-]\w+)*"
 _NAME = rf"(?:(?:Mr|Miss|Mrs|Ms|Dr|Prof|Capt)\.\s+)?{_NAME_PART}(?:\s+{_NAME_PART}){{0,2}}"
 _ADVERB = r"(?:(?i:quietly|loudly|softly|gently|slowly|suddenly|quickly|angrily|finally)\s+)?"
-_SUBJECT = re.compile(rf"(?<!\w)(?P<name>{_NAME})[, ]+\s*{_ADVERB}(?P<verb>(?i:{_SPEECH}))\b")
+_SUBJECT = re.compile(
+    rf"(?<![\w'’-])(?:(?i:then|but|and|finally|suddenly)[, ]+\s*)?"
+    rf"(?P<name>{_NAME})[, ]+\s*{_ADVERB}(?P<verb>(?i:{_SPEECH}))\b"
+)
 _INVERSION = re.compile(rf"\b(?P<verb>(?i:{_SPEECH}))\s+{_ADVERB}(?P<name>{_NAME})\b")
-_VERB = re.compile(rf"\b(?:{_SPEECH})\b", re.IGNORECASE)
+_PRONOUN = re.compile(rf"\b(?:he|she|they|we|you|it)\s+{_ADVERB}(?P<verb>{_SPEECH})\b", re.I)
+_UNNAMED = re.compile(
+    rf"\b(?:everyone|everybody|someone|somebody|(?:the|an?)\s+[\w’-]+)\s+"
+    rf"{_ADVERB}(?P<verb>{_SPEECH})\b",
+    re.I,
+)
+_RECIPIENT = re.compile(rf"\s+(?P<to>to\s+)?(?:{_NAME}|him|her|them|me|us|you)\b")
+_GAP = re.compile(r"[,.;:—–…\s-]*(?:\w+ly)?[,.;:—–…\s-]*")
 _NOT_NAME = frozenset(
     [
         "i",
@@ -96,11 +112,51 @@ _NOT_NAME = frozenset(
         "when",
         "yes",
         "no",
+        "everyone",
+        "everybody",
+        "anyone",
+        "anybody",
+        "nothing",
+        "something",
+        "neither",
+        "both",
+        "my",
+        "their",
+        "our",
+        "your",
+        "its",
     ]
 )
 _THOUGHT = frozenset(("thought", "thinks", "wondered"))
 _QUIET = frozenset(("whispered", "whispers", "murmured", "muttered", "hissed"))
 _LOUD = frozenset(("shouted", "screamed", "yelled", "roared", "bellowed", "cried"))
+
+
+def _cue(text: str, drama: bool) -> tuple[str, int] | None:
+    # In "J. SMITH: Hello." only the colon separates the cue from speech.
+    initials = _INITIALS.match(text) if drama else None
+    match = _CUE.match(text, initials.end() if initials else 0)
+    if not match or (initials and match["separator"] != ":"):
+        return None
+    label = match["label"].strip()
+    if match["separator"] == "." and (not drama or not label.isupper() or len(label) == 1):
+        return None
+    if not drama and not label.isupper():
+        return None
+    if not label or not label[0].isalpha() or not all(c.isalnum() or c in " .'’-" for c in label):
+        return None
+    if label.casefold().split()[0] in {"act", "scene", "setting", "time", "place", "note"}:
+        return None
+    if label.casefold() in {"stage directions", "lights", "sound effects"}:
+        return None
+    if not label.isupper() and not re.fullmatch(_NAME, label):
+        return None
+    if initials:
+        label = initials.group() + label
+    start = match.start("speech")
+    if drama and (direction := _DIRECTION.match(text, start)):
+        start = direction.end()
+    return label.title() if label.isupper() else label, start
 
 
 def is_heading(text: str) -> bool:
@@ -182,6 +238,12 @@ def _parts(text: str) -> Iterable[tuple[str, bool, bool]]:
         before, after = text[max(0, pos - 1) : pos], text[pos + 1 : pos + 2]
         if char in ("'", "’", "‘") and before.isalnum() and after.isalnum():
             continue  # apostrophe within a word
+        if _ELISION.match(text, pos):
+            # In "'Twas dawn. 'Go!'" the first mark is an apostrophe.
+            # Keep a balanced quote such as "'Round the corner,' she said."
+            boundary = _SINGLE_BOUNDARY.search(text, pos + 1, pos + MAX_SEGMENT)
+            if close or not boundary or text[boundary.start() - 1].isspace():
+                continue
         if close:
             if char == close:
                 yield text[start : pos + 1], True, False
@@ -196,24 +258,42 @@ def _parts(text: str) -> Iterable[tuple[str, bool, bool]]:
         yield text[start:], bool(close), bool(close)
 
 
-def _attribution(before: str, after: str) -> tuple[str, str]:
+def _attribution(before: str, after: str, first_person: bool) -> tuple[str, str]:
     """Use nearby reporting clauses only. Never name a pronoun or an article."""
-    verb = ""
     for clause, following in ((after[:100], True), (before[-100:], False)):
         clause = clause.strip()
         if not clause:
             continue
-        for pattern in (_SUBJECT, _INVERSION):
+        for pattern in (_SUBJECT, _PRONOUN, _UNNAMED, _INVERSION):
             for match in pattern.finditer(clause):
+                verb = match["verb"].casefold()
                 gap = clause[: match.start()] if following else clause[match.end() :]
-                if not re.fullmatch(r"[,.;:—\s-]*(?:\w+ly)?[,.;:—\s-]*", gap):
+                if not following and (listener := _RECIPIENT.match(gap)):
+                    if listener["to"] or (
+                        pattern != _INVERSION
+                        and verb in {"told", "asked", "warned", "ordered", "begged"}
+                    ):
+                        gap = gap[listener.end() :]
+                if not _GAP.fullmatch(gap):
                     continue
+                if pattern == _UNNAMED and "." in gap:
+                    continue
+                if pattern in (_PRONOUN, _UNNAMED):
+                    return "", verb
+                if pattern == _INVERSION:
+                    # In "the guard asked Alice" the name is the listener.
+                    # A standalone "asked Alice" can be a genuine inversion.
+                    if verb == "told" or (
+                        not following and not _GAP.fullmatch(clause[: match.start()])
+                    ):
+                        continue
                 name = match["name"].strip()
-                if name.split()[0].casefold() not in _NOT_NAME:
-                    return name, match["verb"].casefold()
-        if not verb and (hint := _VERB.search(clause)):
-            verb = hint.group().casefold()
-    return "", verb
+                if name == "I" and first_person:
+                    return "Narrator", verb
+                if name.split()[0].casefold() in _NOT_NAME or name.casefold().endswith(("'s", "’s")):
+                    return "", verb
+                return name, verb
+    return "", ""
 
 
 def _direction(text: str, verb: str) -> tuple[str, str]:
@@ -298,28 +378,39 @@ class _Scene:
             before = previous[0] if not previous[1] else ""
             after = following[0] if not following[1] else ""
             line_issue = issue
-            name, verb = _attribution(before or (self.prior if not index else ""), after)
+            # In 'Alice said, "Go!" Bob replied, "No."' the second tag
+            # introduces the next quote. A comma inside the quote instead
+            # indicates interrupted speech, as in '"Go," Bob said, "now."'
+            lead_in = (
+                len(phrase) > 1
+                and phrase[-2] in ".!?…"
+                and len(after) <= 100
+                and after.rstrip().endswith((",", ":"))
+                and any(pattern.match(after.lstrip()) for pattern in (_SUBJECT, _PRONOUN, _UNNAMED))
+            )
+            name, verb = _attribution(
+                before or (self.prior if not index else ""),
+                "" if lead_in else after,
+                self.profile == "firstperson",
+            )
             # The second half of "Wait," he whispered. "Listen." usually continues
             # the same speech. Do not alternate twice simply because a tag intervened.
-            if not name and last_speaker and verb and _VERB.search(before) and not _VERB.search(after):
-                name = last_speaker
-                line_issue = issue or "Check continued speech"
             if (
                 not name
-                and self.profile == "firstperson"
-                and (
-                    re.match(rf"\s*I\s+(?:{_SPEECH})\b", after)
-                    or re.search(rf"\bI\s+(?:{_SPEECH})[,: ]*$", before)
-                )
+                and last_speaker
+                and verb
+                and _PRONOUN.search(before[-100:])
+                and not _PRONOUN.search(after[:100])
             ):
-                name = "Narrator"
+                name = last_speaker
+                line_issue = issue or "Check continued speech"
             continuing = not index and self.open_quote == phrase[0]
             if continuing and not name and self.continuation:
                 prior_name = self.continuation[-1]["speaker"]
                 if prior_name != "Unknown":
                     name = prior_name
             speaker, confidence, reason = self._voice(name)
-            last_speaker = speaker if speaker != "Unknown" else ""
+            last_speaker = speaker if speaker != "Unknown" and not lead_in else ""
             if continuing and name:
                 for line in self.continuation:
                     if line["speaker"] == "Unknown":
@@ -358,16 +449,11 @@ class _Scene:
             kind = "letter"
         if not kind and text.startswith(("—", "– ")):
             yield from self._read(text, "dialogue", "Identify the speaker", "Unknown")
-        elif (
-            not kind
-            and (cue := _CUE.match(text))
-            and (self.profile == "drama" or cue[1].isupper())
-            and any(c.isalpha() for c in cue[1])
-        ):
+        elif not kind and (cue := _cue(text, self.profile == "drama")):
             # The label is printed text. Keep it apart from the performance.
-            name = cue[1].strip()
-            yield from self._read(text[: cue.start(2)], "narration", "Check whether to read the cue")
-            yield from self._read(cue[2], "dialogue", issue, name.title() if name.isupper() else name)
+            name, start = cue
+            yield from self._read(text[:start], "narration", "Check whether to read the cue")
+            yield from self._read(text[start:], "dialogue", issue, name)
         elif kind:
             yield from self._read(text, kind, issue)
         elif self.profile == "nonfiction":
