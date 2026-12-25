@@ -205,14 +205,15 @@ def _stream(chapters, options, status: Progress, start, length, message, *, meas
 
 def _gain(report: str) -> float:
     level = re.search(r"\bI:\s+([-\d.inf]+) LUFS", report)
-    peak = re.search(r"Peak:\s+([-\d.inf]+) dBFS", report)
-    if not level or not peak:
+    peaks = re.findall(r"Peak:\s+([-\d.inf]+) dBFS", report)
+    if not level or not peaks:
         raise RuntimeError("FFmpeg could not measure the loudness of this book.")
     # One static gain for every output preserves changes in delivery between lines.
     # Very short recordings and silence have no integrated loudness measurement.
     loudness = float(level[1])
     desired = min(-19.0 - loudness, 15.0) if loudness > -70 else 0.0
-    return min(desired, -3.0 - float(peak[1]))
+    # Leave headroom for reconstructed peaks between samples, too.
+    return min(desired, -3.0 - max(map(float, peaks)))
 
 
 def _filename(title: str) -> str:
@@ -239,34 +240,49 @@ def _cover(source, folder):
     return dest
 
 
+def _tag(value):
+    return " ".join((value or "").replace("\0", " ").split())
+
+
 def _chapter_file(chapters, path):
+    overrides = []
     with path.open("w", encoding="utf-8", newline="\n") as file:
         file.write(";FFMETADATA1\n")
-        for chapter in chapters:
-            title = re.sub(r"([\\;=#])", r"\\\1", " ".join(chapter.title.splitlines()))
+        for index, chapter in enumerate(chapters):
+            title = _tag(chapter.title) or f"Chapter {index + 1}"
             file.write(
-                f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={ms(chapter.start)}\n"
-                f"END={ms(chapter.end)}\ntitle={title}\n"
+                f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={ms(chapter.start)}\nEND={ms(chapter.end)}\n"
             )
+            # Even an escaped final backslash continues onto the next [CHAPTER]
+            # in FFmetadata. Pass only these exceptional titles on the command line.
+            if title.endswith("\\"):
+                overrides.extend([f"-metadata:c:{index}", f"title={title}"])
+            else:
+                escaped = re.sub(r"([\\;=#])", r"\\\1", title)
+                file.write(f"title={escaped}\n")
+    return overrides
 
 
-def _options(book, gain, cover, markers, outputs, *, chapter=None, track=None):
+def _options(book, gain, cover, markers, outputs, *, chapter=None, track=None, overrides=()):
     args = []
     if markers:
         args += ["-f", "ffmetadata", "-i", str(markers)]
     if cover:
         args += ["-i", str(cover)]
+    title = _tag(book["title"]) or "Audiobook"
+    author = _tag(book.get("author"))
+    series = _tag(book.get("series"))
     tags = {
         "genre": "Audiobook",
-        "title": chapter or book["title"],
-        "album": book["title"],
-        "artist": book.get("author"),
-        "album_artist": book.get("author"),
-        "grouping": book.get("series"),
+        "title": chapter or title,
+        "album": title,
+        "artist": author,
+        "album_artist": author,
+        "grouping": series,
         "track": track,
     }
-    if book.get("series"):
-        tags["comment"] = f"Series — {book['series']}"
+    if series:
+        tags["comment"] = f"Series — {series}"
     for fmt, path in outputs.items():
         chapter_map = "1" if markers and fmt in {"m4b", "mp3"} else "-1"
         args += [
@@ -279,6 +295,8 @@ def _options(book, gain, cover, markers, outputs, *, chapter=None, track=None):
             "-af",
             f"volume={gain:.4f}dB",
         ]
+        if chapter_map != "-1":
+            args.extend(overrides)
         if cover and fmt != "wav":
             args += [
                 "-map",
@@ -303,7 +321,7 @@ def encode(book, chapters, formats, folder, status):
     """Reuse the same stream for every complete-book output, without a scratch WAV."""
     report = _stream(
         chapters,
-        ["-af", "ebur128=peak=sample:framelog=verbose", "-f", "null", "-"],
+        ["-af", "ebur128=peak=sample+true:framelog=verbose", "-f", "null", "-"],
         status,
         100,
         180,
@@ -322,9 +340,9 @@ def encode(book, chapters, formats, folder, status):
     point = 280
     if outputs:
         markers = folder.parent / "chapters.ffmeta"
-        _chapter_file(chapters, markers)
+        overrides = _chapter_file(chapters, markers)
         length = 480 if split else 670
-        args = _options(book, gain, cover, markers, outputs)
+        args = _options(book, gain, cover, markers, outputs, overrides=overrides)
         _stream(chapters, args, status, point, length, "Encoding the audiobook")
         point += length
     if split:
@@ -340,7 +358,7 @@ def encode(book, chapters, formats, folder, status):
                 cover,
                 None,
                 {"mp3": tracks / name},
-                chapter=ch.title,
+                chapter=_tag(ch.title) or f"Chapter {n}",
                 track=f"{n}/{len(chapters)}",
             )
             _stream(

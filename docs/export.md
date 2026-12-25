@@ -26,12 +26,32 @@ respellings stay out of the transcript. Pauses stay in the audio and do not
 extend a line's highlight. Timing is per line. Word boundaries within a
 recording are unknown.
 
+## Read along offline
+
+Open **Read along.html** in a browser with the **Audiobook** folder beside it.
+Choose a line to start playback there. Use **−15 s** and **+15 s** to replay or
+skip a passage. The time left accounts for the selected playback speed.
+
+Use the chapter menu or arrows to move through the book. Long chapters appear
+in sections of up to 160 lines. **Find in book** searches chapter titles,
+speaker names and spoken text across all sections. Enter a phrase, press
+**Find**, then choose a result to jump there. If playback was paused, it
+stays paused. Turn off **Follow audio** to scroll within the current section
+without the highlighted line moving you back.
+
+When the browser allows local storage for files, reopening the same page in
+that browser restores the position and speed for this book without autoplay.
+Choose **Start over** to return to the beginning. Finishing the book resets
+the position. Progress stays in the browser and does not travel with the
+export. Moving the folder or clearing browser data can reset it.
+
 ## Long books
 
 FFmpeg measures loudness across the whole performance first. One gain adjustment
 preserves the relative levels of voices and chapters. The target is −19 LUFS
-with at most 15 dB of boost and a −3 dBFS sample peak ceiling before encoding.
-Very dynamic books can finish quieter than the target.
+with at most 15 dB of boost. Folio checks both sample and reconstructed peaks
+and leaves 3 dB of headroom before encoding. Very dynamic books can finish
+quieter than the target. Lossy encoding can change the final peaks.
 
 The encoder reads the lines in small chunks. It never makes a full-length
 temporary WAV. Budget about 36 MB per hour for M4B, 43 MB per hour for each MP3
