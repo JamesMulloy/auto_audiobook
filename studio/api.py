@@ -1,5 +1,6 @@
 """Loopback desktop API. Each launch has a fresh capability shared with its own window."""
 
+import asyncio
 import csv
 import io
 import json
@@ -15,9 +16,9 @@ from fastapi import FastAPI, File, Form, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
-from . import audio, editing, engines, openrouter_speech, providers
+from . import assistant, audio, editing, engines, openrouter_speech, providers
 from .db import (
     MEDIA,
     ORIGINALS,
@@ -41,7 +42,18 @@ from .db import (
 from .work import cover_image, ingest, job, perform
 
 TOKEN = secrets.token_urlsafe(32)
+ASSISTANT_TOKEN = secrets.token_urlsafe(32)
+_writes = asyncio.Lock()
+_during_job = {
+    "/api/stop",
+    "/api/open",
+    "/api/discover",
+    "/api/approval",
+    "/api/assistant/stop_job",
+    *("/api/assistant/" + name for name in assistant.READ_ONLY),
+}
 WEB = Path(__file__).resolve().parents[1] / "ui" / "dist"
+BOOK_EXTENSIONS = {".epub", ".txt", ".pdf", ".md", ".markdown", ".docx"}
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 init()
 
@@ -51,21 +63,26 @@ async def protect(request: Request, call_next):
     path = request.url.path
     if request.url.hostname not in ("127.0.0.1", "localhost", "testserver"):
         return JSONResponse({"detail": "Invalid host"}, 400)
-    if path.startswith(("/api/", "/media/")):
+    if path.startswith("/api/assistant/"):
+        key = request.headers.get("x-assistant-key", "")
+        if not secrets.compare_digest(key.encode(), ASSISTANT_TOKEN.encode()):
+            return JSONResponse({"detail": "Reconnect to Folio."}, 403)
+    elif path.startswith(("/api/", "/media/")):
         key = request.headers.get("x-studio-key", "")
         if path.startswith("/media/"):
             key = request.query_params.get("k", "")
         if not secrets.compare_digest(key.encode(), TOKEN.encode()):
             return JSONResponse({"detail": "Open Folio again from the desktop."}, 403)
-        if (
-            request.method != "GET"
-            and path not in ("/api/stop", "/api/open", "/api/discover")
-            and job.active
-        ):
-            return JSONResponse(
-                {"detail": "Finish or stop the current task before making changes."}, 409
-            )
-    response = await call_next(request)
+    if request.method == "GET" or path in _during_job:
+        response = await call_next(request)
+    else:
+        # A window and one or more chat clients can now write at the same time.
+        async with _writes:
+            if job.active:
+                return JSONResponse(
+                    {"detail": "Finish or stop the current task before making changes."}, 409
+                )
+            response = await call_next(request)
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = (
@@ -101,13 +118,39 @@ def media(name: str):
 
 
 @app.get("/api/status")
-def status():
-    return job.data.copy()
+def status(id: str = ""):
+    return job.status(id)
 
 
 @app.post("/api/stop")
-def stop():
-    return job.cancel()
+def stop(id: str = ""):
+    return job.cancel(id)
+
+
+class Decision(BaseModel):
+    id: str
+    allow: bool
+
+
+@app.post("/api/approval")
+def approve(data: Decision):
+    job.approve(data.id, data.allow)
+    return True
+
+
+@app.get("/api/assistant/ready")
+def ready():
+    return "Folio"
+
+
+@app.post("/api/assistant/{command}")
+def control(command: str, data: dict):
+    if command not in assistant.COMMANDS:
+        raise ValueError("Unknown Folio command.")
+    try:
+        return assistant.COMMANDS[command](**data)
+    except ValidationError as e:
+        raise RequestValidationError(e.errors()) from None
 
 
 @app.get("/api/setup")
@@ -184,6 +227,21 @@ def upload(
     demo: bool = Form(False),
     paragraphs: bool = Form(False),
 ):
+    return import_source(
+        file,
+        text,
+        title,
+        author,
+        series,
+        profile,
+        demo,
+        paragraphs,
+        lambda task: job.start("Import book", "", task),
+    )
+
+
+def import_source(file, text, title, author, series, profile, demo, paragraphs, submit):
+    """Stage a private copy for ingest, which consumes its input even on failure."""
     folder = Path(tempfile.mkdtemp(dir=ROOT))
     try:
         if demo:
@@ -192,14 +250,7 @@ def upload(
             title = "The Lightkeeper’s Map"
             author = "Folio · Sample story"
         elif file:
-            if Path(file.filename or "").suffix.lower() not in (
-                ".epub",
-                ".txt",
-                ".pdf",
-                ".md",
-                ".markdown",
-                ".docx",
-            ):
+            if Path(file.filename or "").suffix.lower() not in BOOK_EXTENSIONS:
                 raise ValueError("Choose an EPUB, TXT, DOCX, PDF or Markdown file.")
             path = save_upload(file, folder, 300)
             stem = Path(file.filename).stem
@@ -215,17 +266,16 @@ def upload(
         else:
             raise ValueError("Select a file or paste some text.")
         illustration = WEB / "sample.png" if demo else None
-        return job.start(
-            "Import book",
-            "",
+        return submit(
             lambda j: ingest(
                 path, title, author, series, profile, j, illustration, paragraphs=paragraphs
             ),
         )
     except Exception:
-        for item in folder.iterdir():
-            item.unlink()
-        folder.rmdir()
+        if folder.exists():
+            for item in folder.iterdir():
+                item.unlink()
+            folder.rmdir()
         raise
 
 

@@ -7,6 +7,7 @@ import socket
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 HERE = Path(__file__).parent.resolve()
@@ -30,7 +31,8 @@ def main():
         sys.stdout = sys.stderr
     import uvicorn
 
-    from studio.api import TOKEN, WEB, app, job
+    from studio.api import ASSISTANT_TOKEN, TOKEN, WEB, app, job
+    from studio.bridge import announce
 
     if not (WEB / "index.html").exists():
         raise RuntimeError("The interface is missing. Run setup.cmd first.")
@@ -56,8 +58,11 @@ def main():
     config = uvicorn.Config(app, log_config=None, access_log=False, log_level="warning", ws="none")
     server = uvicorn.Server(config)
     if testing:
-        print(url, flush=True)
-        server.run(sockets=[sock])
+        # A standalone test server must not replace a running desktop's session file.
+        isolated = ROOT.resolve() != BIN.parent.resolve()
+        with announce(sock.getsockname()[1], ASSISTANT_TOKEN) if isolated else nullcontext():
+            print(url, flush=True)
+            server.run(sockets=[sock])
         return
     import webview
 
@@ -97,8 +102,12 @@ def main():
     app.state.choose_folder = lambda directory: window.create_file_dialog(
         webview.FileDialog.FOLDER, directory=directory
     )
+    app.state.choose_book = lambda: window.create_file_dialog(
+        webview.FileDialog.OPEN, file_types=("Books (*.epub;*.pdf;*.docx;*.txt;*.md;*.markdown)",)
+    )
     window.events.closing += close
-    webview.start(gui="edgechromium", icon=str(WEB / "folio.ico"))
+    with announce(sock.getsockname()[1], ASSISTANT_TOKEN):
+        webview.start(gui="edgechromium", icon=str(WEB / "folio.ico"))
     server.should_exit = True
     thread.join(timeout=3)
     mutex.Close()

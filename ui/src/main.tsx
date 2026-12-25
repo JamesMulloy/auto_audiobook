@@ -27,9 +27,11 @@ import "@fontsource-variable/source-serif-4"
 import "./style.css"
 import {
   api,
+  useApp,
   Context,
   type Page,
   type Job,
+  type Approval,
   type Setup,
   type Book,
   type Model,
@@ -37,6 +39,8 @@ import {
   type Note,
   type Request,
   media,
+  engine,
+  qs,
   duration,
   Progress,
   OpenFolder,
@@ -62,6 +66,8 @@ const navIcons = {
   Connections: Cable,
 }
 
+const active = (j: Job | null) => j?.state === "running" || j?.state === "stopping"
+
 function App() {
   const [page, setPage] = useState<Page>("Library"),
     [book, setBook] = useState<Book | null>(null),
@@ -78,13 +84,11 @@ function App() {
   const [job, setJob] = useState<Job | null>(null),
     [revision, rev] = useState(0),
     [note, setNote] = useState<Note | null>(null)
-  const [confirm, setConfirm] = useState<{
-    ids: string[]
-    fn: (v: boolean) => void
-    message: string
-    byProvider?: Record<string, SpeechUsage>
-  } | null>(null)
+  const [confirm, setConfirm] = useState<(Approval & { fn: (v: boolean) => void }) | null>(null)
   const bookId = useRef(""),
+    latestJob = useRef(""),
+    assistantRevision = useRef(0),
+    latestRefresh = useRef(0),
     main = useRef<HTMLElement>(null)
   const [player, setPlayer] = useState<{ clips: PlayItem[]; index: number; title: string } | null>(null)
   const [audio] = useState(() => new Audio()),
@@ -92,7 +96,7 @@ function App() {
     [time, seek] = useState(0),
     [length, setLength] = useState(0)
   const clip = player?.clips[player.index],
-    busy = job?.state === "running" || job?.state === "stopping"
+    busy = active(job)
   const notify = (message: string, error = false) => setNote({ message, error })
   const error = (reason: unknown) => notify(reason instanceof Error ? reason.message : String(reason), true)
   function play(clips: PlayItem[], title = "") {
@@ -176,32 +180,41 @@ function App() {
   }
   async function refresh() {
     const id = bookId.current
+    const request = ++latestRefresh.current
     const [s, b] = await Promise.all([
       api<Setup>("setup"),
       id ? api<Book>("books/" + id) : Promise.resolve(null),
     ])
+    if (request !== latestRefresh.current) return
     setSetup(s)
     if (bookId.current === id) setBook(b)
     rev((r) => r + 1)
   }
   async function follow(j: Job, options?: { then?: (job: Job) => void; noPlay?: boolean }, data?: Request) {
+    latestJob.current = j.id
     setJob(j)
     let retries = 0
-    while (j.state === "running" || j.state === "stopping") {
+    while (active(j)) {
       await new Promise((r) => setTimeout(r, Date.now() / 1000 - j.started > 6 ? 650 : 180))
       try {
-        j = await api<Job>("status")
+        j = await api<Job>("status" + qs({ id: j.id }))
+        if (latestJob.current !== j.id) return null
         retries = 0
         setJob(j)
       } catch (e) {
+        if (latestJob.current !== j.id) return null
         if (++retries > 4) {
+          latestJob.current = ""
           setJob(null)
           throw e
         }
       }
     }
     if (j.name === "Import book" && j.state === "done") await open(j.book)
-    if (!["Voice preview", "Test connection"].includes(j.name)) await refresh()
+    if (!["Voice preview", "Test connection"].includes(j.name)) {
+      await refresh()
+      assistantRevision.current = Math.max(assistantRevision.current, j.assistantRevision ?? 0)
+    }
     if (j.state !== "done") {
       notify(j.message, j.state === "error")
       return null
@@ -219,12 +232,42 @@ function App() {
   }
   useEffect(() => {
     refresh().catch(error)
-    api<Job>("status")
-      .then((j) => {
-        if (j.state === "running" || j.state === "stopping") follow(j).catch(error)
-      })
-      .catch(error)
   }, [])
+  useEffect(() => {
+    // While a job is running, follow() polls its specific ID. Between jobs,
+    // listen for chat edits and jobs that may already have finished.
+    if (busy) return
+    let closed = false,
+      timer: number,
+      first = !latestJob.current
+    async function poll() {
+      const previous = latestJob.current
+      try {
+        const status = await api<Job>("status")
+        if (closed || previous !== latestJob.current) return
+        const resume = first && active(status)
+        first = false
+        if (status.id !== previous && (status.assistant || resume)) {
+          const tracking = follow(status, { noPlay: status.assistant }).catch(error)
+          // Show casting edits immediately, even if the same poll discovers a long export.
+          if (!active(status)) await tracking
+        }
+        if (!closed && status.assistantRevision && status.assistantRevision > assistantRevision.current) {
+          await refresh()
+          assistantRevision.current = Math.max(assistantRevision.current, status.assistantRevision)
+        }
+      } catch (e) {
+        if (!closed) error(e)
+      } finally {
+        if (!closed) timer = window.setTimeout(poll, 1000)
+      }
+    }
+    poll()
+    return () => {
+      closed = true
+      clearTimeout(timer)
+    }
+  }, [busy])
   const run: Model["run"] = async (data, options) => {
     try {
       if (busy) return null
@@ -367,10 +410,7 @@ function App() {
       content = <Library />
   }
   const progress = book ? stats(book.chapters) : null
-  function decide(v: boolean) {
-    confirm?.fn(v)
-    setConfirm(null)
-  }
+  const approval = job?.state === "running" ? job.approval : undefined
   return (
     <Context.Provider value={value}>
       <div className="app">
@@ -423,12 +463,53 @@ function App() {
               {content}
             </div>
           </main>
+          {job?.clips && (
+            <div className="taskbar" role="region" aria-label="Voice samples from chat">
+              <Headphones />
+              <div className="grow">
+                <strong>Voice samples</strong>
+                <small>Tell your assistant which you prefer.</small>
+              </div>
+              <div className="row wrap chatSamples">
+                {job.clips.map(({ voice, audio }, index) => {
+                  const v = setup.voices.find((v) => v.id === voice)
+                  const label = "ABCD"[index] + " · " + (v?.name || voice)
+                  const current = clip?.audio === audio
+                  return (
+                    <button
+                      className={"small" + (current ? " primary" : "")}
+                      key={voice}
+                      title={v ? v.name + " · " + engine(v.engine) : voice}
+                      onClick={() =>
+                        current
+                          ? pause(!paused)
+                          : play([{ audio, text: v ? engine(v.engine) : voice }], label)
+                      }
+                    >
+                      {current && !paused ? <Pause /> : <Play />}
+                      <span>{label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+              <button
+                aria-label="Dismiss voice samples"
+                className="icon ghost"
+                onClick={() => {
+                  if (job.clips?.some((c) => c.audio === clip?.audio)) stop()
+                  setJob(null)
+                }}
+              >
+                <X />
+              </button>
+            </div>
+          )}
           {busy && job && (
             <div className="taskbar" role="status">
               <LoaderCircle className="spin" />
               <div className="grow">
                 <div className="between">
-                  <strong>{job.name}</strong>
+                  <strong>{job.assistant ? "Assistant · " + job.name : job.name}</strong>
                   {job.total > 0 && (
                     <span>
                       {job.done} / {job.total}
@@ -448,7 +529,10 @@ function App() {
                     : ""}
                 </small>
               </div>
-              <button disabled={job.state === "stopping"} onClick={() => api("stop", {}).catch(error)}>
+              <button
+                disabled={job.state === "stopping"}
+                onClick={() => api("stop" + qs({ id: job.id }), {}).catch(error)}
+              >
                 <Square />
                 {job.state === "stopping" ? "Stopping…" : "Stop"}
               </button>
@@ -506,30 +590,81 @@ function App() {
         </div>
       </div>
       {note && <Toast note={note} close={() => setNote(null)} />}
-      {confirm && (
-        <Modal title="Use this connection?" close={() => decide(false)}>
-          <p>{confirm.message} Your provider’s plan limits or API charges may apply.</p>
-          <div className="stack">
-            {setup.connections
-              .filter((p) => confirm.ids.includes(p.id))
-              .map((p) => (
-                <div key={p.id} className="well">
-                  <strong>{p.name}</strong>
-                  <p>{p.model || "Default model"}</p>
-                  <SpeechRate connection={p} usage={confirm.byProvider?.[p.id]} />
-                  <small>{p.endpoint || "Signed-in command-line tool"}</small>
-                </div>
-              ))}
-          </div>
-          <div className="actions">
-            <button onClick={() => decide(false)}>Cancel</button>
-            <button className="primary" onClick={() => decide(true)}>
-              Continue
-            </button>
-          </div>
-        </Modal>
+      {approval && job ? (
+        <ApprovalDialog
+          key={job.id}
+          title="Allow this assistant request?"
+          request={approval}
+          answer={(allow) => api("approval", { id: job.id, allow })}
+        />
+      ) : (
+        confirm && (
+          <ApprovalDialog
+            title="Use this connection?"
+            request={confirm}
+            answer={(allow) => {
+              confirm.fn(allow)
+              setConfirm(null)
+            }}
+          />
+        )
       )}
     </Context.Provider>
+  )
+}
+function ApprovalDialog({
+  title,
+  request,
+  answer,
+}: {
+  title: string
+  request: Approval
+  answer: (allow: boolean) => void | Promise<unknown>
+}) {
+  const { setup, error } = useApp()
+  const [pending, setPending] = useState(false)
+  const providers = setup.connections.filter((p) => request.ids.includes(p.id))
+  async function decide(allow: boolean) {
+    if (pending) return
+    setPending(true)
+    try {
+      await answer(allow)
+    } catch (e) {
+      setPending(false)
+      error(e)
+    }
+  }
+  return (
+    <Modal title={title} close={() => decide(false)}>
+      <p className="approval-message">{request.message}</p>
+      {!!request.ids.length && (
+        <>
+          <div className="stack">
+            {providers.map((p) => (
+              <div key={p.id} className="well">
+                <strong>{p.name}</strong>
+                <p>{p.model || "Default model"}</p>
+                <SpeechRate connection={p} usage={request.byProvider?.[p.id]} />
+                <small>{p.endpoint || "Signed-in command-line tool"}</small>
+              </div>
+            ))}
+          </div>
+          <p>Your provider’s plan limits or API charges may apply.</p>
+        </>
+      )}
+      <div className="actions">
+        <button disabled={pending} onClick={() => decide(false)}>
+          Cancel
+        </button>
+        <button
+          className="primary"
+          disabled={pending || providers.length !== request.ids.length}
+          onClick={() => decide(true)}
+        >
+          Continue
+        </button>
+      </div>
+    </Modal>
   )
 }
 function Toast({ note, close }: { note: Note; close: () => void }) {

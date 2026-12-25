@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { X, Play, Check, FolderOpen, LoaderCircle } from "lucide-react"
+import type { SpeechUsage } from "./OpenRouter"
 
 const token = location.hash.slice(1) || sessionStorage.getItem("folio") || ""
 if (location.hash) {
@@ -162,6 +163,11 @@ export type Line = {
   take: number
 }
 export type Lines = { total: number; items: Line[] }
+export type Approval = {
+  ids: string[]
+  message: string
+  byProvider?: Record<string, SpeechUsage>
+}
 export type Job = {
   id: string
   state: string
@@ -177,6 +183,10 @@ export type Job = {
   seconds: number
   started: number
   review?: boolean
+  assistant?: boolean
+  assistantRevision?: number
+  clips?: { voice: string; audio: string }[]
+  approval?: Approval
 }
 export type Request = {
   kind: string

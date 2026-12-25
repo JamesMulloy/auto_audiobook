@@ -12,7 +12,15 @@ A Windows desktop app for making audiobooks. Drop in a book, listen to a sample 
 
 Folio targets 64-bit Windows 10 and 11 with Microsoft Edge WebView2. See the [setup guide](docs/setup.md) for dependencies, portable files and troubleshooting.
 
-### Optional local models
+## Make an audiobook by chatting
+
+Connect Folio to [a local MCP client](docs/assistant.md) such as T3 Code or Claude Desktop. Type or dictate a request in your assistant.
+
+> Use Folio to make an audiobook. Let me pick the file, then play two British narrators reading the same passage. Ask me which I prefer before recording an M4B.
+
+Listen to the labeled samples in Folio, tell your assistant which to use, and ask for a full cast or a single narrator. Folio handles recording, shows progress and saves the files on this PC. The assistant can return a link to the result. You can try the entire workflow with Folio’s sample and local voices.
+
+## Optional local models
 
 - Run **Setup narrators.cmd** for Breeze TTS 2 and Fish Audio S2 Pro. Compare the same passage in both engines and save a favorite for new books. Allow about 13 GB. Read the [installation guide and noncommercial model terms](docs/narrators.md).
 - Run **Setup Qwen.cmd** to install the three Qwen3-TTS 1.7B models. This adds nine preset voices, voice design from a description, and reference voices. The installer compiles a Vulkan runtime and downloads about 6.5 GB of model weights. Check the [build requirements](docs/voices.md) first.
@@ -72,6 +80,7 @@ npm.cmd run build
 npm.cmd test
 Set-Location ..
 .venv\Scripts\python.exe tools\test_desktop.py
+.venv\Scripts\python.exe tools\test_mcp.py
 ~~~
 
-Set `$env:TEST_QWEN = '1'` for the optional Qwen tests or `$env:TEST_NARRATORS = '1'` to record and check speech with both Breeze and Fish after installing them together. Playwright uses installed Edge by default. The desktop smoke test runs a hidden window and a temporary library. Close other Folio windows before running it. The tests do not call paid services.
+Set `$env:TEST_QWEN = '1'` for the optional Qwen tests or `$env:TEST_NARRATORS = '1'` to record and check speech with both Breeze and Fish after installing them together. Playwright uses installed Edge by default. The desktop smoke test runs a hidden window and a temporary library. Close other Folio windows before running it. The MCP smoke test runs two real stdio clients against a temporary library and checks local auditions, casting, reconnection and M4B and MP3 export. The tests do not call paid services.

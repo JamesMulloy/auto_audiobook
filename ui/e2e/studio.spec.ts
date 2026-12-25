@@ -1,9 +1,9 @@
 import { test, expect } from "@playwright/test"
-import { spawn, type ChildProcess } from "node:child_process"
+import { execFileSync, spawn, type ChildProcess } from "node:child_process"
 import { once } from "node:events"
 import { createInterface } from "node:readline"
 import { join } from "node:path"
-import { mkdtemp, rm, stat } from "node:fs/promises"
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 let server: ChildProcess, base: string, home: string
 test.beforeEach(async () => {
@@ -22,6 +22,69 @@ test.afterEach(async () => {
   }
   if (home) await rm(home, { recursive: true, force: true, maxRetries: 3 })
 })
+
+test("chat imports require desktop approval and the open book follows casting and export", async ({
+  page,
+  request,
+}, info) => {
+  await page.goto(base)
+  await expect(page.getByRole("button", { name: "Try the sample" })).toBeVisible()
+  const [, key] = JSON.parse(
+    execFileSync(
+      ".venv/Scripts/python.exe",
+      ["-c", "from studio.bridge import SESSION, providers; print(providers.reveal(SESSION.read_text()))"],
+      { cwd: "..", env: { ...process.env, AUTOBOOK_HOME: home }, encoding: "utf8" },
+    ),
+  )
+  async function chat(command: string, data = {}) {
+    const response = await request.post(new URL("/api/assistant/" + command, base).href, {
+      headers: { "x-assistant-key": key },
+      data,
+    })
+    await expect(response).toBeOK()
+    return response.json()
+  }
+  const file_path = join(home, "The Lantern.txt")
+  const text = "The lantern glowed in the window.\n\n“Come inside,” said Mira."
+  await writeFile(file_path, text)
+  const dialog = page.getByRole("dialog", { name: "Allow this assistant request?" })
+  const first = await chat("import_book", { file_path })
+  expect(first.needs_approval).toBe(true)
+  await expect(dialog).toContainText(file_path)
+  await expect(dialog).not.toContainText("API charges")
+  await page.keyboard.press("Escape")
+  await expect(dialog).toBeHidden()
+  expect((await chat("job_status", { job_id: first.job_id })).state).toBe("stopped")
+  expect((await chat("list_books")).total).toBe(0)
+
+  const retry = await chat("import_book", { file_path })
+  await dialog.getByRole("button", { name: "Continue" }).click()
+  await expect(page.getByRole("heading", { name: "The Lantern" })).toBeVisible()
+  expect(await readFile(file_path, "utf8")).toBe(text)
+  const { book } = await chat("job_status", { job_id: retry.job_id })
+  await chat("preview_voices", { book, voices: ["mesmer:maeve", "mesmer:edwin"] })
+  const samples = page.getByRole("region", { name: "Voice samples from chat" })
+  await expect(samples).toBeVisible({ timeout: 20000 })
+  await page.screenshot({ path: info.outputPath("voice-samples.png") })
+  await expect(page.getByLabel("Close player")).toHaveCount(0)
+  await samples.getByRole("button", { name: "B · Edwin" }).click()
+  await expect(page.locator(".player")).toContainText("B · Edwin")
+  await samples.getByRole("button", { name: "A · Maeve" }).click()
+  await expect(page.locator(".player")).toContainText("A · Maeve")
+  await samples.getByLabel("Dismiss voice samples").click()
+  await expect(samples).toBeHidden()
+  await expect(page.locator(".player")).toHaveCount(0)
+  await chat("set_cast", { book, solo: true, parts: [{ speaker: "Narrator", voice: "mesmer:maeve" }] })
+  await expect(page.getByLabel("Narrator", { exact: true })).toHaveValue("mesmer:maeve")
+  await expect(page.getByRole("button", { name: "One voice" })).toHaveAttribute("aria-pressed", "true")
+  const { job_id } = await chat("make_audiobook", { book })
+  await expect(page.locator(".bookFile")).toBeVisible({ timeout: 30000 })
+  await expect(page.locator(".toast")).toContainText("Open folder")
+  const { output } = await chat("job_status", { job_id })
+  expect(output.files[0]).toMatch(/\.m4b$/)
+  expect((await stat(output.files[0])).size).toBeGreaterThan(1000)
+})
+
 test("a local audiobook from the sample", async ({ page }, info) => {
   const errors: string[] = []
   page.on("pageerror", (e) => {

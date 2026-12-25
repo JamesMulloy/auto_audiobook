@@ -48,6 +48,13 @@ class Actor(BaseModel):
     rate: float = Field(default=1, ge=0.7, le=1.4)
 
 
+class Part(BaseModel, extra="forbid"):
+    speaker: str = Field(min_length=1, max_length=100)
+    voice: str | None = Field(default=None, min_length=1, max_length=400)
+    rate: float | None = Field(default=None, ge=0.7, le=1.4)
+    direction: str | None = Field(default=None, max_length=500)
+
+
 def _narrator(con, book):
     return one(con, "SELECT * FROM actors WHERE book=? AND name='Narrator'", book)
 
@@ -72,6 +79,57 @@ def set_solo(book, solo):
         narrator = _narrator(con, book)
         if is_solo(con, book) != solo:
             _switch_mode(con, book, solo, narrator)
+            touch(con, book)
+
+
+def performance(book: str, parts: list[Part], solo: bool | None = None) -> None:
+    """Apply a cast and mode together, keeping takes whose effective settings are unchanged."""
+    from . import audio
+
+    if not parts and solo is None:
+        raise ValueError("Choose a narration mode or change at least one speaking part.")
+    edits = {}
+    for part in parts:
+        name = part.speaker.strip().casefold()
+        if name in edits:
+            raise ValueError(f"Specify {part.speaker} only once.")
+        fields = part.model_dump(exclude={"speaker"}, exclude_none=True)
+        if not fields:
+            raise ValueError("Set a voice, rate or direction for each speaking part.")
+        edits[name] = fields
+
+    with db() as con:
+        con.execute("BEGIN IMMEDIATE")
+        voices = {part.voice for part in parts if part.voice is not None}
+        if voices and not voices <= {v["id"] for v in audio.catalog() if v["available"]}:
+            raise ValueError("Choose an available voice from the voice library.")
+        actors = {a["name"].casefold(): a for a in rows(con, "SELECT * FROM actors WHERE book=?", book)}
+        if "narrator" not in actors:
+            raise ValueError("That book is no longer in the library.")
+        for name in edits:
+            if name not in actors:
+                raise ValueError(f"No speaker named {name!r} in this book's cast.")
+
+        was_solo = is_solo(con, book)
+        now_solo = was_solo if solo is None else solo
+        changed = was_solo != now_solo
+        narrator = actors["narrator"]
+        # Compare the old cast to the new solo voice, or the old solo voice to the new cast.
+        if not was_solo and now_solo:
+            _switch_mode(con, book, True, narrator | edits.get("narrator", {}))
+        for name, fields in edits.items():
+            actor = actors[name]
+            if all(actor[k] == v for k, v in fields.items()):
+                continue
+            if not was_solo and not now_solo:
+                invalidate(con, book, "speaker=?", actor["name"])
+            elif was_solo and now_solo and name == "narrator":
+                invalidate(con, book)
+            change(con, "actors", actor["id"], fields)
+            changed = True
+        if was_solo and not now_solo:
+            _switch_mode(con, book, False, narrator)
+        if changed:
             touch(con, book)
 
 

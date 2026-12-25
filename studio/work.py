@@ -6,6 +6,7 @@ import logging
 import re
 import threading
 import time
+from collections import deque
 
 from PIL import Image, ImageOps
 
@@ -19,18 +20,33 @@ class Job:
         self.guard = threading.RLock()
         self.stop = threading.Event()
         self.data = {"state": "idle"}
+        self.history = deque(maxlen=32)
+        self.revision = 0
+        self.decision = threading.Event()
 
     @property
     def active(self):
         return self.data["state"] in ("running", "stopping")
 
-    def start(self, name, book, func):
+    def status(self, id=""):
+        with self.guard:
+            if not id or id == self.data.get("id"):
+                return dict(self.data, assistantRevision=self.revision)
+            for item in self.history:
+                if item["id"] == id:
+                    return dict(item, assistantRevision=self.revision)
+        raise ValueError("Task not found. Check the book for saved recordings and exports.")
+
+    def start(self, name, book, func, *, assistant=False):
         with self.guard:
             self.ensure_idle()
+            if "id" in self.data:
+                self.history.append(self.data)
             self.stop.clear()
             self.data = dict(
                 id=uid(),
                 name=name,
+                assistant=assistant,
                 state="running",
                 book=book,
                 done=0,
@@ -56,7 +72,35 @@ class Job:
             logging.exception("Task failed")
             update = dict(state="error", message=str(exc)[:600] or "Could not finish this task.")
         with self.guard:
+            if self.data["assistant"] and self.data["name"] != "Voice preview":
+                self.revision += 1
             self.data.update(**update, ended=time.time())
+
+    def request_approval(self, message, usage=None):
+        """Only the desktop window can answer. Never carry approval into the next job."""
+        with self.guard:
+            self.check()
+            self.decision.clear()
+            self.data.update(
+                message="Waiting for your approval in Folio.",
+                approval=dict(message=message, **(usage or {"ids": []})),
+            )
+        accepted = self.decision.wait(timeout=600)
+        with self.guard:
+            self.data.pop("approval", None)
+            self.check()
+            if not accepted:
+                raise ValueError("Approval timed out in Folio. Ask to try again.")
+            self.data["message"] = "Getting ready…"
+
+    def approve(self, id, allow):
+        with self.guard:
+            if self.data.get("id") != id or "approval" not in self.data:
+                raise ValueError("That request is no longer waiting for approval.")
+            self.data.pop("approval")
+            if not allow:
+                self.stop.set()
+            self.decision.set()
 
     def check(self):
         if self.stop.is_set():
@@ -70,12 +114,16 @@ class Job:
         self.data["seconds"] += seconds
         self.data["done"] += 1
 
-    def cancel(self):
+    def cancel(self, id=""):
         with self.guard:
+            if id and id != self.data.get("id"):
+                raise ValueError("That task is no longer running.")
             if self.active:
                 self.data["state"] = "stopping"
                 self.stop.set()
-            return self.data
+                self.data.pop("approval", None)
+                self.decision.set()
+            return self.data.copy()
 
 
 job = Job()

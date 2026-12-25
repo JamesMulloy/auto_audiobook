@@ -1324,6 +1324,10 @@ dialog::backdrop {
 .modal-title p {
   margin-top: 6px;
 }
+.approval-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .actions {
   justify-content: flex-end;
   padding-top: 18px;
@@ -1441,6 +1445,15 @@ textarea.serif {
 .taskbar span {
   font-size: 13px;
   color: var(--muted);
+}
+.chatSamples {
+  max-width: 60%;
+  justify-content: flex-end;
+}
+.chatSamples button span {
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .toast {
   position: fixed;

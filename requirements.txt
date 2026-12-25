@@ -3,6 +3,7 @@ fastapi==0.168.4
 httpx==0.29.0
 lxml==6.2.1
 markdown-it-py==4.4.0
+mcp==2.4.1
 numpy==2.5.5
 onnxruntime==1.32.0
 pillow==13.0.0
